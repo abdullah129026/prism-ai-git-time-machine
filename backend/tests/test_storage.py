@@ -40,6 +40,39 @@ def test_store_survives_recreation_against_same_dir(tmp_path):
     assert restored.commits_parsed == 1
 
 
+def test_attach_storage_hydrates_store_from_disk(tmp_path):
+    # Lifespan wiring: a store created empty, then attached to the disk
+    # root a previous process wrote to, serves that process's repos and
+    # jobs without a re-ingest. Entries already in memory win.
+    first = JobStore(storage=DiskRepoStorage(tmp_path))
+    job = first.create("https://example.com/repo.git", 10)
+    first.store_repo(job.repo_id, "https://example.com/repo.git",
+                     [_commit("abc")])
+
+    second = JobStore()
+    kept = second.create("https://example.com/kept.git", 10)
+    second.attach_storage(DiskRepoStorage(tmp_path))
+    assert second.get_repo(job.repo_id) is not None
+    assert second.get_repo(job.repo_id)["commits"][0].sha == "abc"
+    assert second.get(job.job_id) is not None
+    assert second.get(kept.job_id) is not None
+
+
+def test_attach_storage_in_memory_entry_wins(tmp_path):
+    first = JobStore(storage=DiskRepoStorage(tmp_path))
+    job = first.create("https://example.com/repo.git", 10)
+    first.store_repo(job.repo_id, "https://example.com/repo.git",
+                     [_commit("abc")])
+
+    second = JobStore()
+    second.store_repo(job.repo_id, "https://example.com/other.git",
+                      [_commit("zzz")])
+    second.attach_storage(DiskRepoStorage(tmp_path))
+    repo = second.get_repo(job.repo_id)
+    assert repo["repo_url"] == "https://example.com/other.git"
+    assert repo["commits"][0].sha == "zzz"
+
+
 def test_store_without_storage_is_memory_only():
     # No storage given: today's behaviour, a fresh store sees nothing.
     store = JobStore()

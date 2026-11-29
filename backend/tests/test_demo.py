@@ -125,6 +125,47 @@ def _wait_for(path, timeout=5.0):
     return False
 
 
+def test_seed_demo_skips_when_demo_repo_already_stored(
+        monkeypatch, fresh_settings):
+    """Restart survival: marker plus stored repo means no re-ingest."""
+    cfg = fresh_settings
+    cfg.demo_repo = "https://github.com/example/demo.git"
+    store.store_repo("demorepo1", "https://github.com/example/demo.git", [])
+    (cfg.data_dir / "demo.json").write_text(
+        json.dumps({"repo_id": "demorepo1",
+                    "repo_url": "https://github.com/example/demo.git"})
+    )
+
+    def _boom(job_id):
+        raise AssertionError("seed must not ingest an already stored demo")
+
+    monkeypatch.setattr(main.git_parser, "validate_repo_url",
+                        lambda url: url)
+    monkeypatch.setattr(main, "run_ingest", _boom)
+    main._seed_demo(cfg)
+    assert json.loads((cfg.data_dir / "demo.json").read_text())["repo_id"] \
+        == "demorepo1"
+
+
+def test_lifespan_persists_store_to_disk(monkeypatch, tmp_path):
+    """Startup wires the module store to disk storage: a job created
+    through the app is still there for a fresh store on the same root,
+    which is what a restart sees."""
+    monkeypatch.setenv("PRISM_DATA_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    try:
+        with TestClient(main.app):
+            job = store.create("https://example.com/repo.git", 10)
+            store.update(job.job_id, status="ready")
+        from app.services.jobs import JobStore
+        from app.services.storage import DiskRepoStorage
+        revived = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
+        assert revived.get(job.job_id) is not None
+        assert revived.get(job.job_id).status == "ready"
+    finally:
+        get_settings.cache_clear()
+
+
 def test_seed_demo_writes_marker_when_ingest_succeeds(
         monkeypatch, fresh_settings):
     """Happy path: a finished ingest leaves demo.json with repo id + url."""

@@ -63,6 +63,21 @@ class JobStore:
             self._repos = storage.load_all_repos()
             self._jobs = storage.load_all_jobs()
 
+    def attach_storage(self, storage: RepoStorage) -> None:
+        """Wire durable storage in at startup (main.lifespan).
+
+        The module-level store is created before settings are read, so
+        the app attaches storage once the data dir is known. Entries
+        already in memory win; storage fills the gaps, so a restart
+        re-serves the repos and jobs the previous process saved.
+        """
+        with self._lock:
+            self._storage = storage
+            for repo_id, repo in storage.load_all_repos().items():
+                self._repos.setdefault(repo_id, repo)
+            for job_id, job in storage.load_all_jobs().items():
+                self._jobs.setdefault(job_id, job)
+
     def _save_job_locked(self, job: Job) -> None:
         if self._storage is not None:
             self._storage.save_job(job)
