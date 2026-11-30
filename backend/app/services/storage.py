@@ -5,14 +5,16 @@ one storage layer they move behind, so a backend restart no longer
 loses ingested repos. The local disk implementation ships first, for
 self-hosting; which persistent store the live deployment uses is
 Abdullah's call (v2 scope, open question 1), and it plugs in here
-behind the same protocol. Intents already persist on disk through
-intent_file and move behind this interface in a later slice.
+behind the same protocol. Cached intents live behind the interface
+too, in the same layout the old direct-disk cache used, so entries
+written before this slice are still found.
 
 Disk layout, under the given root:
     repos/<repo_id>.json   {"repo_url", "commits": [...], "parsed_at"}
     jobs/<job_id>.json     the Job dataclass as JSON
+    intents/<repo_id>/<sha>.json   one cached CommitIntent per commit
 
-Writes are best-effort, like the intent disk cache: a failed write
+Writes are best-effort, like the intent disk cache was: a failed write
 never breaks the request in flight, memory still holds the entry.
 Loads skip corrupt or unknown-shaped files instead of failing startup.
 """
@@ -38,6 +40,10 @@ class RepoStorage(Protocol):
     def save_job(self, job: Job) -> None: ...
     def load_job(self, job_id: str) -> Job | None: ...
     def load_all_jobs(self) -> dict[str, Job]: ...
+    def save_intent(self, repo_id: str, sha: str, intent: dict) -> None: ...
+    def load_intent(self, repo_id: str, sha: str) -> dict | None: ...
+    def load_all_intents(self, repo_id: str) -> dict[str, dict]: ...
+    def delete_intent(self, repo_id: str, sha: str) -> None: ...
 
 
 class DiskRepoStorage:
@@ -51,6 +57,7 @@ class DiskRepoStorage:
         self._root = Path(root)
         self._repos_dir = self._root / "repos"
         self._jobs_dir = self._root / "jobs"
+        self._intents_dir = self._root / "intents"
 
     # -- repos ------------------------------------------------------
 
@@ -122,6 +129,34 @@ class DiskRepoStorage:
             return Job(**data)
         except TypeError:
             return None
+
+    # -- intents ----------------------------------------------------
+
+    def save_intent(self, repo_id: str, sha: str, intent: dict) -> None:
+        self._write(self._intents_dir / repo_id / f"{sha}.json", intent)
+
+    def load_intent(self, repo_id: str, sha: str) -> dict | None:
+        return self._read_intent(self._intents_dir / repo_id / f"{sha}.json")
+
+    def load_all_intents(self, repo_id: str) -> dict[str, dict]:
+        out = {}
+        for path in sorted((self._intents_dir / repo_id).glob("*.json")):
+            data = self._read_intent(path)
+            if data is not None:
+                out[path.stem] = data
+        return out
+
+    def delete_intent(self, repo_id: str, sha: str) -> None:
+        with suppress(OSError):
+            (self._intents_dir / repo_id / f"{sha}.json").unlink()
+
+    @staticmethod
+    def _read_intent(path: Path) -> dict | None:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
 
     # -- helpers ----------------------------------------------------
 

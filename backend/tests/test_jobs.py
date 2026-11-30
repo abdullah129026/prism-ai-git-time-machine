@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 from app.services import git_parser, jobs
 from app.services.intent import INTENT_CACHE_VERSION, CommitIntent
-from app.services.jobs import repo_dir, run_ingest, store
+from app.services.jobs import JobStore, repo_dir, run_ingest, store
+from app.services.storage import DiskRepoStorage
 
 
 def _settings_with_data_dir(tmp_path):
@@ -23,9 +24,7 @@ def test_get_intent_drops_stale_disk_entry_even_when_unlink_fails(
         monkeypatch, tmp_path):
     # A stale on-disk entry whose delete fails must still read as a miss,
     # never raise: the disk cache is best-effort, the caller just re-analyzes.
-    monkeypatch.setattr(jobs, "get_settings",
-                        lambda: _settings_with_data_dir(tmp_path))
-    stale = tmp_path / "intents" / "repo-a" / "deadbeef.json"
+    stale = tmp_path / "store" / "intents" / "repo-a" / "deadbeef.json"
     stale.parent.mkdir(parents=True)
     stale.write_text(json.dumps(
         _intent("deadbeef", cache_version=0).to_dict()))
@@ -34,6 +33,7 @@ def test_get_intent_drops_stale_disk_entry_even_when_unlink_fails(
         raise OSError("disk is read-only")
 
     monkeypatch.setattr(Path, "unlink", _boom)
+    store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     assert store.get_intent("repo-a", "deadbeef") is None
     assert stale.exists()  # the failed delete left the file behind
 
@@ -42,13 +42,11 @@ def test_set_intent_keeps_memory_cache_when_disk_write_fails(
         monkeypatch, tmp_path):
     # Disk is best-effort: a failed write must not lose the in-memory entry
     # the rest of the request is about to read back.
-    monkeypatch.setattr(jobs, "get_settings",
-                        lambda: _settings_with_data_dir(tmp_path))
-
     def _boom(self, data, *args, **kwargs):
         raise OSError("disk is read-only")
 
     monkeypatch.setattr(Path, "write_text", _boom)
+    store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     intent = _intent("abc123")
     store.set_intent("repo-disk", "abc123", intent)
     assert store.get_intent("repo-disk", "abc123") is intent

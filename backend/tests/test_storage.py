@@ -5,7 +5,10 @@ second store built against the same directory still serves the repos
 and jobs the first one saved, without a re-ingest.
 """
 
+import json
+
 from app.services.git_parser import FileChange, ParsedCommit
+from app.services.intent import CommitIntent
 from app.services.jobs import JobStore
 from app.services.storage import DiskRepoStorage
 
@@ -89,3 +92,61 @@ def test_corrupt_stored_file_is_skipped_not_fatal(tmp_path):
     (tmp_path / "repos" / "bad.json").write_text("{not json")
     store = JobStore(storage=DiskRepoStorage(tmp_path))
     assert store.get_repo("bad") is None
+
+
+def _intent(sha):
+    return CommitIntent(sha=sha, why="w", bug_fixed=None, risk="r",
+                        confidence=0.7)
+
+
+def test_intents_survive_recreation_against_same_dir(tmp_path):
+    # Intents go through the same interface: a fresh store on the same
+    # root re-serves a cached intent without re-analysis.
+    first = JobStore(storage=DiskRepoStorage(tmp_path))
+    first.set_intent("repo1", "abc", _intent("abc"))
+
+    second = JobStore(storage=DiskRepoStorage(tmp_path))
+    cached = second.get_intent("repo1", "abc")
+    assert cached is not None
+    assert cached.why == "w"
+
+    third = JobStore(storage=DiskRepoStorage(tmp_path))
+    assert [i.sha for i in third.list_intents("repo1")] == ["abc"]
+
+
+def test_intents_without_storage_are_memory_only():
+    # No storage given: a fresh store sees no intent, like repos.
+    store = JobStore()
+    store.set_intent("repo1", "abc", _intent("abc"))
+    assert JobStore().get_intent("repo1", "abc") is None
+
+
+def test_attach_storage_serves_stored_intents(tmp_path):
+    # Lifespan wiring: attach after creation, stored intents are served.
+    first = JobStore(storage=DiskRepoStorage(tmp_path))
+    first.set_intent("repo1", "abc", _intent("abc"))
+
+    second = JobStore()
+    second.attach_storage(DiskRepoStorage(tmp_path))
+    assert second.get_intent("repo1", "abc") is not None
+
+
+def test_stale_stored_intent_is_ignored_and_removed(tmp_path):
+    # A stored entry from an older prompt format is a miss, and the
+    # stale file is cleaned up, like the old direct-disk cache did.
+    stale = _intent("cafe01").to_dict()
+    stale["cache_version"] = 0
+    path = tmp_path / "intents" / "repo1" / "cafe01.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(stale))
+    store = JobStore(storage=DiskRepoStorage(tmp_path))
+    assert store.get_intent("repo1", "cafe01") is None
+    assert not path.exists()
+
+
+def test_corrupt_stored_intent_is_a_miss(tmp_path):
+    path = tmp_path / "intents" / "repo1" / "bad01.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not valid json")
+    store = JobStore(storage=DiskRepoStorage(tmp_path))
+    assert store.get_intent("repo1", "bad01") is None

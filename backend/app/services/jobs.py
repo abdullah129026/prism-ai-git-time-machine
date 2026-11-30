@@ -7,11 +7,9 @@ deploys.
 
 from __future__ import annotations
 
-import json
 import shutil
 import threading
 import uuid
-from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,10 +45,10 @@ class Job:
 class JobStore:
     """Thread-safe registry of ingest jobs and parsed repo snapshots.
 
-    With a storage given (v2 item 1), jobs and repos are persisted
-    through it and reloaded on construction, so a backend restart no
-    longer loses ingested repos. Without one, the store is memory-only,
-    as before.
+    With a storage given (v2 item 1), jobs, repos, and cached intents
+    are persisted through it and reloaded on construction, so a backend
+    restart no longer loses ingested repos. Without one, the store is
+    memory-only, as before.
     """
 
     def __init__(self, storage: RepoStorage | None = None) -> None:
@@ -86,7 +84,7 @@ class JobStore:
         return f"{repo_id}:{sha}"
 
     def get_intent(self, repo_id: str, sha: str) -> CommitIntent | None:
-        """Return a cached intent, checking memory then disk.
+        """Return a cached intent, checking memory then storage.
 
         Entries from an older prompt format are treated as a miss (and
         dropped) so analysis is never served from a stale schema.
@@ -99,39 +97,45 @@ class JobStore:
                 return cached
             with self._lock:
                 self._intents.pop(key, None)
-        disk_path = intent_file(repo_id, sha)
-        if disk_path.exists():
-            try:
-                data = json.loads(disk_path.read_text())
-                if not isinstance(data, dict):
-                    return None  # valid JSON, wrong shape — a miss, not a crash
-                if data.get("cache_version") != INTENT_CACHE_VERSION:
-                    with suppress(OSError):
-                        disk_path.unlink()
-                    return None
-                intent = CommitIntent.from_dict(data)
-                with self._lock:
-                    self._intents[key] = intent
-                return intent
-            except (OSError, ValueError, KeyError):
-                return None
-        return None
+        if self._storage is None:
+            return None
+        data = self._storage.load_intent(repo_id, sha)
+        if data is None:
+            return None
+        if data.get("cache_version") != INTENT_CACHE_VERSION:
+            self._storage.delete_intent(repo_id, sha)
+            return None
+        try:
+            intent = CommitIntent.from_dict(data)
+        except KeyError:
+            return None
+        with self._lock:
+            self._intents[key] = intent
+        return intent
 
     def set_intent(self, repo_id: str, sha: str, intent: CommitIntent) -> None:
-        """Cache an intent in memory and on disk (survives restarts)."""
+        """Cache an intent in memory and in storage (survives restarts)."""
         with self._lock:
             self._intents[self._intent_key(repo_id, sha)] = intent
-        try:
-            path = intent_file(repo_id, sha)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(intent.to_dict()))
-        except OSError:
-            pass  # disk cache is best-effort; memory still holds it
+        if self._storage is not None:
+            self._storage.save_intent(repo_id, sha, intent.to_dict())
 
     def list_intents(self, repo_id: str) -> list[CommitIntent]:
         with self._lock:
-            return [i for k, i in self._intents.items()
-                    if k.startswith(f"{repo_id}:")]
+            found = {k: i for k, i in self._intents.items()
+                     if k.startswith(f"{repo_id}:")}
+        if self._storage is not None:
+            for sha, data in self._storage.load_all_intents(repo_id).items():
+                key = self._intent_key(repo_id, sha)
+                if key in found:
+                    continue  # in-memory entry wins, as in attach_storage
+                if data.get("cache_version") != INTENT_CACHE_VERSION:
+                    continue
+                try:
+                    found[key] = CommitIntent.from_dict(data)
+                except KeyError:
+                    continue
+        return list(found.values())
 
     def create(self, repo_url: str, max_commits: int) -> Job:
         job = Job(
@@ -178,11 +182,6 @@ store = JobStore()
 
 def repo_dir(repo_id: str) -> Path:
     return get_settings().data_dir / "repos" / repo_id
-
-
-def intent_file(repo_id: str, sha: str) -> Path:
-    """Disk location of one cached intent JSON."""
-    return get_settings().data_dir / "intents" / repo_id / f"{sha}.json"
 
 
 def run_ingest(job_id: str) -> None:

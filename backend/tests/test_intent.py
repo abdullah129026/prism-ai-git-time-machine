@@ -18,7 +18,8 @@ from app.services.intent import (
     build_prompt,
     generate_intent,
 )
-from app.services.jobs import store
+from app.services.jobs import JobStore, store
+from app.services.storage import DiskRepoStorage
 
 
 def _groq_response(content: str):
@@ -331,11 +332,10 @@ def test_build_prompt_truncates_huge_diffs():
     assert "truncated" in user_content
 
 
-def test_intent_cache_round_trip(tmp_path, monkeypatch):
-    import app.services.jobs as jobs_module
-
-    settings = SimpleNamespace(data_dir=tmp_path)
-    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
+def test_intent_cache_round_trip(tmp_path):
+    # Intents persist through the storage interface now, under the
+    # storage root: intents/<repo>/<sha>.json.
+    store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     intent = CommitIntent(sha="deadbeef", why="w", bug_fixed=None,
                           risk="r", confidence=0.7)
     assert store.get_intent("repo1", "deadbeef") is None
@@ -343,7 +343,8 @@ def test_intent_cache_round_trip(tmp_path, monkeypatch):
     cached = store.get_intent("repo1", "deadbeef")
     assert cached is not None
     assert cached.why == "w"
-    assert (tmp_path / "intents" / "repo1" / "deadbeef.json").exists()
+    assert (tmp_path / "store" / "intents" / "repo1"
+            / "deadbeef.json").exists()
 
 
 def test_intent_from_dict_round_trip():
@@ -378,31 +379,26 @@ def test_poisoned_commit_message_is_fenced_as_data():
     assert POISONED_MESSAGE not in outside
 
 
-def test_stale_disk_cache_is_ignored(tmp_path, monkeypatch):
-    import app.services.jobs as jobs_module
-
-    settings = SimpleNamespace(data_dir=tmp_path)
-    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
+def test_stale_disk_cache_is_ignored(tmp_path):
     # pre-versioning entry: no cache_version field at all
     stale = {"sha": "cafe01", "why": "w", "bug_fixed": None,
              "risk": "r", "confidence": 0.5}
-    path = tmp_path / "intents" / "repo-stale" / "cafe01.json"
+    path = tmp_path / "store" / "intents" / "repo-stale" / "cafe01.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(stale))
+    store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     assert store.get_intent("repo-stale", "cafe01") is None
     assert not path.exists()  # stale file cleaned up
 
 
-def test_disk_cache_survives_restart(tmp_path, monkeypatch):
-    import app.services.jobs as jobs_module
-
-    settings = SimpleNamespace(data_dir=tmp_path)
-    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
+def test_disk_cache_survives_restart(tmp_path):
     intent = CommitIntent(sha="restart01", why="w", bug_fixed=None,
                           risk="r", confidence=0.7)
+    store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     store.set_intent("repo-restart", "restart01", intent)
-    # a fresh store has empty memory: the entry must come back from disk
-    fresh_store = jobs_module.JobStore()
+    # a fresh store on the same root has empty memory: the entry must
+    # come back through storage
+    fresh_store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     cached = fresh_store.get_intent("repo-restart", "restart01")
     assert cached is not None
     assert cached.sha == "restart01"
@@ -423,32 +419,24 @@ def test_stale_memory_entry_is_evicted(tmp_path, monkeypatch):
     assert key not in store._intents  # stale entry dropped, not re-served
 
 
-def test_corrupt_disk_cache_is_a_miss_not_a_crash(tmp_path, monkeypatch):
-    import app.services.jobs as jobs_module
-
-    settings = SimpleNamespace(data_dir=tmp_path)
-    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
-    path = tmp_path / "intents" / "repo-corrupt" / "bad01.json"
+def test_corrupt_disk_cache_is_a_miss_not_a_crash(tmp_path):
+    path = tmp_path / "store" / "intents" / "repo-corrupt" / "bad01.json"
     path.parent.mkdir(parents=True)
     path.write_text("{not valid json")
-    fresh_store = jobs_module.JobStore()
+    fresh_store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     assert fresh_store.get_intent("repo-corrupt", "bad01") is None
 
 
-def test_non_object_disk_cache_is_a_miss_not_a_crash(tmp_path, monkeypatch):
+def test_non_object_disk_cache_is_a_miss_not_a_crash(tmp_path):
     """Valid JSON of the wrong type (a string, not an object) must miss.
 
     The corrupt-cache test covers unparseable JSON; this covers parsed
     JSON whose .get call would otherwise raise AttributeError up to a 500.
     """
-    import app.services.jobs as jobs_module
-
-    settings = SimpleNamespace(data_dir=tmp_path)
-    monkeypatch.setattr(jobs_module, "get_settings", lambda: settings)
-    path = tmp_path / "intents" / "repo-nonobj" / "bad02.json"
+    path = tmp_path / "store" / "intents" / "repo-nonobj" / "bad02.json"
     path.parent.mkdir(parents=True)
     path.write_text('"just a string"')
-    fresh_store = jobs_module.JobStore()
+    fresh_store = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
     assert fresh_store.get_intent("repo-nonobj", "bad02") is None
 
 
