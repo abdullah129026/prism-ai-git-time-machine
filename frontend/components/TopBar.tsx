@@ -3,6 +3,7 @@
 import { GitBranch, Loader2, Search } from "lucide-react";
 import { usePrismStore } from "@/lib/store";
 import CommandPalette from "@/components/CommandPalette";
+import ThemeToggle from "@/components/ThemeToggle";
 
 /** Top bar: wordmark, repo URL input + Explore, command palette trigger. */
 export default function TopBar() {
@@ -62,7 +63,8 @@ export default function TopBar() {
         </p>
       )}
 
-      <div className="ml-auto">
+      <div className="ml-auto flex items-center gap-2">
+        <ThemeToggle />
         <CommandPalette />
       </div>
     </header>
