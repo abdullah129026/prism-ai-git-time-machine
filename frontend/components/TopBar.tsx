@@ -1,9 +1,11 @@
 "use client";
 
-import { GitBranch, Loader2, Search } from "lucide-react";
+import { GitBranch, Search } from "lucide-react";
 import { usePrismStore } from "@/lib/store";
 import CommandPalette from "@/components/CommandPalette";
 import ThemeToggle from "@/components/ThemeToggle";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 /** Top bar: wordmark, repo URL input + Explore, command palette trigger. */
 export default function TopBar() {
@@ -38,8 +40,8 @@ export default function TopBar() {
             size={14}
             className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-faint"
           />
-          <input
-            className="input-dark pl-8"
+          <Input
+            className="pl-8 font-mono"
             placeholder="Paste a git repo URL to explore…"
             spellCheck={false}
             value={repoUrl}
@@ -47,14 +49,15 @@ export default function TopBar() {
             aria-label="Repository URL"
           />
         </div>
-        <button
+        <Button
           type="submit"
-          className="btn-accent shrink-0"
-          disabled={ingesting || !repoUrl.trim()}
+          size="sm"
+          className="shrink-0"
+          loading={ingesting}
+          disabled={!repoUrl.trim()}
         >
-          {ingesting && <Loader2 size={14} className="animate-spin" />}
           {ingesting ? "Parsing…" : "Explore"}
-        </button>
+        </Button>
       </form>
 
       {ingestStatus === "error" && ingestError && (

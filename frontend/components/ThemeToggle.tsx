@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Moon, Sun } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 /** Theme toggle: light / dark. Stored choice wins over the OS preference. */
 export default function ThemeToggle() {
@@ -23,12 +24,13 @@ export default function ThemeToggle() {
   };
 
   return (
-    <button
+    <Button
       type="button"
+      variant="outline"
+      size="icon"
       onClick={toggle}
       aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
       title={dark ? "Switch to light theme" : "Switch to dark theme"}
-      className="inline-flex h-8 w-8 items-center justify-center rounded border hairline bg-surface text-ink-dim transition-colors duration-150 hover:bg-elevated hover:text-ink"
     >
       {dark === null ? (
         <Sun size={15} aria-hidden />
@@ -37,6 +39,6 @@ export default function ThemeToggle() {
       ) : (
         <Moon size={15} aria-hidden />
       )}
-    </button>
+    </Button>
   );
 }
