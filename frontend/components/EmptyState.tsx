@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect } from "react";
-import { FolderGit2, Loader2, Play } from "lucide-react";
+import { FolderGit2, Play } from "lucide-react";
 import { usePrismStore } from "@/lib/store";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 /** Actionable empty state: explore a repo URL, or prefill the sample repo. */
 export default function EmptyState() {
@@ -30,7 +32,7 @@ export default function EmptyState() {
   };
 
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
+    <div className="flex h-full animate-[fade-up_300ms_ease-out] flex-col items-center justify-center gap-4 p-8 text-center">
       <FolderGit2 size={28} className="text-ink-faint" />
       <div>
         <h1 className="text-lg font-medium">Explore a repository&rsquo;s history</h1>
@@ -41,8 +43,8 @@ export default function EmptyState() {
         </p>
       </div>
       <div className="flex w-full max-w-md gap-2">
-        <input
-          className="input-dark"
+        <Input
+          className="font-mono"
           placeholder="https://github.com/org/repo"
           spellCheck={false}
           value={repoUrl}
@@ -52,32 +54,33 @@ export default function EmptyState() {
           }}
           aria-label="Repository URL"
         />
-        <button
-          className="btn-quiet shrink-0"
+        <Button
+          variant="secondary"
+          className="shrink-0"
           onClick={loadSample}
           disabled={ingesting}
         >
           Try sample
-        </button>
+        </Button>
         {demoAvailable && (
-          <button
-            className="btn-quiet shrink-0"
+          <Button
+            variant="secondary"
+            className="shrink-0"
             onClick={() => void loadDemo()}
             disabled={ingesting}
           >
             <Play size={14} />
             Live demo
-          </button>
+          </Button>
         )}
       </div>
-      <button
-        className="btn-accent"
+      <Button
         onClick={submit}
-        disabled={ingesting || !repoUrl.trim()}
+        loading={ingesting}
+        disabled={!repoUrl.trim()}
       >
-        {ingesting && <Loader2 size={14} className="animate-spin" />}
         {ingesting ? "Cloning and parsing…" : "Explore repository"}
-      </button>
+      </Button>
       {ingesting && (
         <p role="status" className="font-mono text-xs text-ink-dim">
           {ingestProgress
