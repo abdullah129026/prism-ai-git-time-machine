@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { commitMatchesFilter, usePrismStore } from "@/lib/store";
+import { Button } from "@/components/ui/button";
 
 type Item =
   | { kind: "commit"; sha: string; title: string; sub: string }
@@ -150,14 +151,15 @@ export default function CommandPalette() {
 
   return (
     <>
-      <button
-        className="btn-quiet"
+      <Button
+        variant="outline"
+        size="sm"
         onClick={() => setOpen(true)}
         aria-label="Command palette"
       >
         <Command size={14} />
         <span className="kbd">⌘K</span>
-      </button>
+      </Button>
 
       {open && (
         <div
@@ -169,7 +171,7 @@ export default function CommandPalette() {
           data-command-palette
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded border hairline bg-elevated"
+            className="w-full max-w-lg animate-[fade-in_150ms_ease-out] overflow-hidden rounded-lg border border-line-2 bg-surface/95 shadow-xl backdrop-blur-md"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2 border-b hairline px-3">
@@ -201,8 +203,8 @@ export default function CommandPalette() {
                     data-idx={i}
                     role="option"
                     aria-selected={i === active}
-                    className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left ${
-                      i === active ? "bg-surface" : ""
+                    className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left transition-colors duration-100 ${
+                      i === active ? "bg-accent-tint" : ""
                     }`}
                     onMouseEnter={() => setActive(i)}
                     onClick={() => choose(item)}
