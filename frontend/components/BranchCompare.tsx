@@ -1,15 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { GitCompareArrows, Loader2 } from "lucide-react";
+import { GitCompareArrows } from "lucide-react";
 
-import {
-  ApiError,
-  getBranches,
-  predictConflict,
-  type ConflictPrediction,
-} from "@/lib/api";
+import { ApiError, getBranches, predictConflict, type ConflictPrediction } from "@/lib/api";
 import { usePrismStore } from "@/lib/store";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -19,10 +16,10 @@ function riskTone(probability: number): {
   bar: string;
 } {
   if (probability >= 0.7)
-    return { label: "High", text: "text-red-400", bar: "bg-red-400" };
+    return { label: "High", text: "text-danger", bar: "bg-danger" };
   if (probability >= 0.3)
-    return { label: "Medium", text: "text-amber-400", bar: "bg-amber-400" };
-  return { label: "Low", text: "text-emerald-400", bar: "bg-emerald-400" };
+    return { label: "Medium", text: "text-warn", bar: "bg-warn" };
+  return { label: "Low", text: "text-ok", bar: "bg-ok" };
 }
 
 /** Branch compare: pick two branches, get merge-conflict probability
@@ -100,7 +97,7 @@ export default function BranchCompare() {
           <span className="text-xs text-ink-faint">Base</span>
           {branches ? (
             <select
-              className="input-dark mt-1 font-mono text-xs"
+              className="mt-1 flex h-9 w-full rounded-md border border-line bg-surface px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
               value={base}
               onChange={(e) => setBase(e.target.value)}
               aria-label="Base branch"
@@ -112,8 +109,8 @@ export default function BranchCompare() {
               ))}
             </select>
           ) : (
-            <input
-              className="input-dark mt-1 font-mono text-xs"
+            <Input
+              className="mt-1 font-mono text-xs"
               value={base}
               onChange={(e) => setBase(e.target.value)}
               spellCheck={false}
@@ -125,7 +122,7 @@ export default function BranchCompare() {
           <span className="text-xs text-ink-faint">Head</span>
           {branches ? (
             <select
-              className="input-dark mt-1 font-mono text-xs"
+              className="mt-1 flex h-9 w-full rounded-md border border-line bg-surface px-3 font-mono text-xs text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
               value={head}
               onChange={(e) => setHead(e.target.value)}
               aria-label="Head branch"
@@ -137,8 +134,8 @@ export default function BranchCompare() {
               ))}
             </select>
           ) : (
-            <input
-              className="input-dark mt-1 font-mono text-xs"
+            <Input
+              className="mt-1 font-mono text-xs"
               value={head}
               onChange={(e) => setHead(e.target.value)}
               placeholder="feature/\u2026"
@@ -149,18 +146,16 @@ export default function BranchCompare() {
         </label>
       </div>
 
-      <button
+      <Button
+        variant="secondary"
+        size="sm"
         onClick={run}
-        disabled={status === "loading"}
-        className="btn-quiet mt-3 text-xs"
+        loading={status === "loading"}
+        className="mt-3"
       >
-        {status === "loading" ? (
-          <Loader2 size={14} className="animate-spin" />
-        ) : (
-          <GitCompareArrows size={14} />
-        )}
+        {status !== "loading" && <GitCompareArrows size={14} />}
         {status === "loading" ? "Analyzing…" : "Predict conflict"}
-      </button>
+      </Button>
 
       {status === "error" && error && (
         <p role="alert" className="mt-3 text-xs text-danger">{error}</p>
