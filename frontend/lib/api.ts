@@ -45,42 +45,118 @@ export class ApiError extends Error {
   }
 }
 
-/** Bound on one request: the backend runs on a free tier that cold-starts,
- *  so give it a full minute, but never hang the UI forever on a dead
- *  connection — the store's ingest loop and timeline load have no other
- *  way out of a stalled fetch. */
+/** Bound on one attempt: the backend runs on a free tier that cold-starts,
+ *  so give it a full minute, but never hang a single attempt forever on a
+ *  dead connection. */
 const REQUEST_TIMEOUT_MS = 60_000;
+
+/* ------------------------------------------------------------------ */
+/* Wake-and-retry: the backend sleeps after ~15 idle minutes on the    */
+/* free tier. A cold hit fails with a network error ("Failed to        */
+/* fetch") or a gateway status while Render boots it, which reads      */
+/* like a broken app. Instead, treat unreachable as "server waking":   */
+/* flag it so the UI can show a calm notice, retry every few seconds   */
+/* for about 3 minutes, and only then surface a plain error.           */
+/* ------------------------------------------------------------------ */
+
+const WAKE_RETRY_INTERVAL_MS = 5_000;
+const WAKE_WINDOW_MS = 180_000;
+
+const SERVER_UNREACHABLE_MESSAGE =
+  "Could not reach the server. It may still be starting up. Give it a moment and try again.";
+
+let wakeCount = 0;
+const wakeListeners = new Set<(waking: boolean) => void>();
+
+function emitWake() {
+  const waking = wakeCount > 0;
+  wakeListeners.forEach((listener) => listener(waking));
+}
+
+function beginWake() {
+  wakeCount += 1;
+  if (wakeCount === 1) emitWake();
+}
+
+function endWake() {
+  wakeCount = Math.max(0, wakeCount - 1);
+  if (wakeCount === 0) emitWake();
+}
+
+/** Subscribe to "server is waking" changes; returns an unsubscribe fn. */
+export function subscribeServerWaking(
+  listener: (waking: boolean) => void,
+): () => void {
+  wakeListeners.add(listener);
+  return () => {
+    wakeListeners.delete(listener);
+  };
+}
+
+export function isServerWaking(): boolean {
+  return wakeCount > 0;
+}
+
+const sleep = (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Fetch failures that mean "no live server answered", not a real error:
+ *  a TypeError is the browser's network failure ("Failed to fetch"), and
+ *  TimeoutError is our own per-attempt bound expiring on a hung socket. */
+function isWakeFailure(err: unknown): boolean {
+  if (err instanceof TypeError) return true;
+  return err instanceof Error && err.name === "TimeoutError";
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (ACF_API_KEY) headers.set("x-api-key", ACF_API_KEY);
-  let res: Response;
+  const deadline = Date.now() + WAKE_WINDOW_MS;
+  let waking = false;
   try {
-    res = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      headers,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === "TimeoutError") {
-      throw new ApiError(
-        0,
-        "request timed out — the server may be waking up, try again",
-      );
+    for (;;) {
+      let res: Response | null = null;
+      let failure: unknown = null;
+      try {
+        res = await fetch(`${API_BASE}${path}`, {
+          ...init,
+          headers,
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+      } catch (err) {
+        failure = err;
+      }
+      if (failure !== null && !isWakeFailure(failure)) throw failure;
+      const gatewayDown =
+        res !== null &&
+        (res.status === 502 || res.status === 503 || res.status === 504);
+      if (failure === null && res !== null && !gatewayDown) {
+        // A live server answered: success, or a real HTTP error.
+        if (!res.ok) {
+          let detail = `request failed (${res.status})`;
+          try {
+            const body = await res.json();
+            if (typeof body?.detail === "string") detail = body.detail;
+          } catch {
+            /* keep default */
+          }
+          throw new ApiError(res.status, detail);
+        }
+        return (await res.json()) as T;
+      }
+      // Unreachable, timed out, or a gateway error: probably waking up.
+      if (Date.now() + WAKE_RETRY_INTERVAL_MS >= deadline) {
+        throw new ApiError(0, SERVER_UNREACHABLE_MESSAGE);
+      }
+      if (!waking) {
+        waking = true;
+        beginWake();
+      }
+      await sleep(WAKE_RETRY_INTERVAL_MS);
     }
-    throw err;
+  } finally {
+    if (waking) endWake();
   }
-  if (!res.ok) {
-    let detail = `request failed (${res.status})`;
-    try {
-      const body = await res.json();
-      if (typeof body?.detail === "string") detail = body.detail;
-    } catch {
-      /* keep default */
-    }
-    throw new ApiError(res.status, detail);
-  }
-  return res.json() as Promise<T>;
 }
 
 /** Why / what bug / what risk for one commit. Cached server-side. */

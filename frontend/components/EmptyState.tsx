@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { FolderGit2, Play } from "lucide-react";
+import { FolderGit2, Play, RotateCcw } from "lucide-react";
 import { usePrismStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -89,7 +89,18 @@ export default function EmptyState() {
         </p>
       )}
       {ingestStatus === "error" && ingestError && (
-        <p role="alert" className="max-w-md text-xs text-danger">{ingestError}</p>
+        <div role="alert" className="flex max-w-md flex-col items-center gap-2">
+          <p className="text-xs text-danger">{ingestError}</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={submit}
+            disabled={!repoUrl.trim()}
+          >
+            <RotateCcw size={14} />
+            Retry
+          </Button>
+        </div>
       )}
       <p className="font-mono text-xs text-ink-faint">
         3D timeline: click a node, scrub the axis, or use ↑ ↓

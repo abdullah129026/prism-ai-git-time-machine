@@ -1,4 +1,5 @@
 import Inspector from "@/components/Inspector";
+import ServerWakingNotice from "@/components/ServerWakingNotice";
 import TimelineCanvas from "@/components/TimelineCanvas";
 import TopBar from "@/components/TopBar";
 
@@ -11,6 +12,7 @@ export default function Home() {
         <TimelineCanvas />
         <Inspector />
       </div>
+      <ServerWakingNotice />
     </div>
   );
 }
