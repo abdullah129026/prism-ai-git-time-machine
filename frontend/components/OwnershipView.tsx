@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2, Users } from "lucide-react";
+import { Users } from "lucide-react";
 
 import {
   ApiError,
@@ -9,6 +9,8 @@ import {
   type OwnershipResponse,
 } from "@/lib/api";
 import { usePrismStore } from "@/lib/store";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -57,8 +59,8 @@ export default function OwnershipView() {
         <span className="text-xs text-ink-faint">
           File or directory (blank for the whole repo)
         </span>
-        <input
-          className="input-dark mt-1 font-mono text-xs"
+        <Input
+          className="mt-1 font-mono text-xs"
           value={path}
           onChange={(e) => setPath(e.target.value)}
           onKeyDown={(e) => {
@@ -70,18 +72,16 @@ export default function OwnershipView() {
         />
       </label>
 
-      <button
+      <Button
+        variant="secondary"
+        size="sm"
         onClick={run}
-        disabled={status === "loading"}
-        className="btn-quiet mt-3 text-xs"
+        loading={status === "loading"}
+        className="mt-3"
       >
-        {status === "loading" ? (
-          <Loader2 size={14} className="animate-spin" />
-        ) : (
-          <Users size={14} />
-        )}
+        {status !== "loading" && <Users size={14} />}
         {status === "loading" ? "Scoring…" : "Find owners"}
-      </button>
+      </Button>
 
       {status === "error" && error && (
         <p role="alert" className="mt-3 text-xs text-danger">{error}</p>
