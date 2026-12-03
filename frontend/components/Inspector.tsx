@@ -14,6 +14,9 @@ import { ApiError, fetchCommitIntent, type IntentResponse } from "@/lib/api";
 import { usePrismStore } from "@/lib/store";
 import BranchCompare from "@/components/BranchCompare";
 import OwnershipView from "@/components/OwnershipView";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 
 type Status = "idle" | "loading" | "ready" | "error";
 
@@ -82,14 +85,15 @@ export default function Inspector() {
       <div className="flex items-center justify-between border-b hairline px-4 py-3">
         <h2 className="text-sm font-medium text-ink">Inspector</h2>
         {selectedCommit && (
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => selectCommit(null)}
-            className="inline-flex items-center gap-1 text-xs text-ink-faint transition-colors duration-150 hover:text-ink"
             aria-label="Clear selection"
           >
             <X size={14} />
             Clear
-          </button>
+          </Button>
         )}
       </div>
 
@@ -132,12 +136,12 @@ function InspectorEmpty() {
 function InspectorSkeleton() {
   return (
     <div className="space-y-3 p-4" role="status" aria-label="Loading commit intent">
-      <div className="h-4 w-3/4 animate-pulse rounded bg-elevated" />
-      <div className="h-3 w-1/2 animate-pulse rounded bg-elevated" />
-      <div className="h-3 w-2/3 animate-pulse rounded bg-elevated" />
-      <div className="mt-6 h-3 w-1/4 animate-pulse rounded bg-elevated" />
-      <div className="h-16 animate-pulse rounded bg-elevated" />
-      <div className="h-16 animate-pulse rounded bg-elevated" />
+      <Skeleton className="h-4 w-3/4" />
+      <Skeleton className="h-3 w-1/2" />
+      <Skeleton className="h-3 w-2/3" />
+      <Skeleton className="mt-6 h-3 w-1/4" />
+      <Skeleton className="h-16" />
+      <Skeleton className="h-16" />
     </div>
   );
 }
@@ -154,10 +158,10 @@ function InspectorError({
       <div className="rounded border hairline bg-elevated p-3">
         <p className="text-sm font-medium text-ink">Couldn&apos;t load intent</p>
         <p className="mt-1 text-sm text-ink-dim">{message}</p>
-        <button onClick={onRetry} className="btn-quiet mt-3 text-xs">
+        <Button variant="secondary" size="sm" onClick={onRetry} className="mt-3">
           <RefreshCw size={14} />
           Retry
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -189,8 +193,8 @@ function InspectorBody({
           {commit.author} · {formatDate(commit.committed_at)}
         </p>
         <p className="mt-2 font-mono text-xs">
-          <span className="text-emerald-400">+{commit.additions}</span>{" "}
-          <span className="text-red-400">−{commit.deletions}</span>{" "}
+          <span className="text-ok">+{commit.additions}</span>{" "}
+          <span className="text-danger">−{commit.deletions}</span>{" "}
           <span className="text-ink-faint">
             · {commit.files_changed}{" "}
             {commit.files_changed === 1 ? "file" : "files"}
@@ -205,9 +209,9 @@ function InspectorBody({
             Intent
           </h3>
           {intent && (
-            <span className="text-xs text-ink-faint">
+            <Badge variant="secondary">
               {data.cached ? "cached" : "analyzed just now"}
-            </span>
+            </Badge>
           )}
         </div>
 
@@ -217,10 +221,10 @@ function InspectorBody({
               Intent analysis is unavailable — the backend has no Groq API key
               configured.
             </p>
-            <button onClick={onRetry} className="btn-quiet mt-3 text-xs">
+            <Button variant="secondary" size="sm" onClick={onRetry} className="mt-3">
               <RefreshCw size={14} />
               Retry
-            </button>
+            </Button>
           </div>
         ) : (
           <div className="mt-3 space-y-4">
@@ -236,7 +240,7 @@ function InspectorBody({
               quiet={!intent.bug_fixed}
             />
             <IntentField
-              icon={<AlertTriangle size={16} className="text-amber-400" />}
+              icon={<AlertTriangle size={16} className="text-warn" />}
               label="Risk"
               body={intent.risk}
             />
