@@ -146,10 +146,69 @@ def clone_repo(url: str, dest: Path, timeout: int = 300,
     return dest
 
 
-def walk_history(repo_path: Path, max_commits: int = 500) -> list[ParsedCommit]:
+def head_sha(repo_path: Path) -> str | None:
+    """Current HEAD sha, or None for a repo with no commits yet."""
+    try:
+        repo = Repo(str(repo_path))
+    except (InvalidGitRepositoryError, NoSuchPathError) as exc:
+        raise ValueError(f"not a git repository: {repo_path}") from exc
+    try:
+        return repo.head.commit.hexsha
+    except (ValueError, GitCommandError):
+        return None  # HEAD does not exist yet
+
+
+def fetch_new_commits(repo_path: Path, old_head_sha: str,
+                      max_commits: int = 500,
+                      timeout: int = 300) -> tuple[list[ParsedCommit], str]:
+    """Fetch origin and return only the commits after `old_head_sha`.
+
+    Returns (new commits newest-first, new HEAD sha). An empty list
+    means the clone was already up to date. Raises ValueError when
+    the stored HEAD is not an ancestor of the new HEAD (history was
+    rewritten): the caller falls back to a full re-clone instead of
+    merging two histories.
+    """
+    try:
+        repo = Repo(str(repo_path))
+    except (InvalidGitRepositoryError, NoSuchPathError) as exc:
+        raise ValueError(f"not a git repository: {repo_path}") from exc
+    try:
+        repo.git.fetch("origin", kill_after_timeout=timeout)
+    except GitCommandError as exc:
+        raise RuntimeError(
+            f"fetch failed for {repo_path}: {exc.stderr or exc}") from exc
+    # Fetch alone leaves the local branch behind: only the
+    # remote-tracking refs move. Advance the checked-out branch to the
+    # fetched default HEAD, so the clone reads exactly like a fresh
+    # one and later full walks see the new history too.
+    try:
+        repo.git.reset("--hard", "origin/HEAD",
+                       kill_after_timeout=timeout)
+    except GitCommandError:
+        try:
+            repo.git.reset("--hard", "FETCH_HEAD",
+                           kill_after_timeout=timeout)
+        except GitCommandError as exc:
+            raise RuntimeError(
+                "could not advance local HEAD after fetch for "
+                f"{repo_path}: {exc.stderr or exc}") from exc
+    new_head = head_sha(repo_path)
+    if new_head is None:
+        raise ValueError(f"not a git repository: {repo_path}")
+    if new_head == old_head_sha:
+        return [], new_head
+    return (walk_history(repo_path, max_commits=max_commits,
+                         since_sha=old_head_sha), new_head)
+
+
+def walk_history(repo_path: Path, max_commits: int = 500,
+                 since_sha: str | None = None) -> list[ParsedCommit]:
     """Walk commit history newest-first, with per-file stats.
 
     Returns an empty list for repos without any commits yet.
+    With `since_sha`, only commits after it (``since_sha..HEAD``);
+    the sha must be an ancestor of HEAD, else ValueError.
     """
     try:
         repo = Repo(str(repo_path))
@@ -157,9 +216,19 @@ def walk_history(repo_path: Path, max_commits: int = 500) -> list[ParsedCommit]:
         raise ValueError(f"not a git repository: {repo_path}") from exc
 
     count = max(1, max_commits)
+    if since_sha is not None:
+        try:
+            repo.git.merge_base("--is-ancestor", since_sha, "HEAD")
+        except GitCommandError as exc:
+            raise ValueError(
+                "stored HEAD is not an ancestor of the current HEAD; "
+                "history was rewritten, full re-ingest required") from exc
+        rev = f"{since_sha}..HEAD"
+    else:
+        rev = "HEAD"
     try:
         numstat_raw = repo.git.log(
-            "HEAD", f"--max-count={count}", f"--format={_LOG_FORMAT}",
+            rev, f"--max-count={count}", f"--format={_LOG_FORMAT}",
             "--numstat", "--no-renames", "-z",
         )
     except GitCommandError:
@@ -171,7 +240,7 @@ def walk_history(repo_path: Path, max_commits: int = 500) -> list[ParsedCommit]:
 
     try:
         status_raw = repo.git.log(
-            "HEAD", f"--max-count={count}", "--format=COMMIT:%H",
+            rev, f"--max-count={count}", "--format=COMMIT:%H",
             "--name-status", "--no-renames", "-z",
         )
         status_map = _parse_status_log(status_raw)

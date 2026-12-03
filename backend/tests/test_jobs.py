@@ -20,6 +20,45 @@ def _intent(sha, cache_version=INTENT_CACHE_VERSION):
                         cache_version=cache_version)
 
 
+def _commit(sha, message):
+    return git_parser.ParsedCommit(
+        sha=sha, message=message, author="T", author_email="t@e.c",
+        committed_at="2026-01-01T00:00:00+00:00")
+
+
+def test_find_repo_id_by_url_and_append_commits(tmp_path):
+    """v2 item 2 slice 1: a stored URL resolves to its repo id, and
+    appending new commits prepends them newest-first, dedupes by sha,
+    and caps the history."""
+    local = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
+    local.store_repo("repo-1", "https://example.com/r.git",
+                     [_commit("c3", "third"), _commit("c2", "second"),
+                      _commit("c1", "first")])
+    assert local.find_repo_id_by_url("https://example.com/r.git") == "repo-1"
+    assert local.find_repo_id_by_url("https://example.com/other.git") is None
+
+    merged = local.append_commits(
+        "repo-1", [_commit("c5", "fifth"), _commit("c4", "fourth"),
+                   _commit("c3", "third")], max_commits=4)
+    assert [c.sha for c in merged] == ["c5", "c4", "c3", "c2"]
+    assert local.get_repo("repo-1")["commits"] == merged
+    assert local.append_commits("no-such-repo", [], 10) is None
+
+
+def test_append_commits_survives_restart(tmp_path):
+    """The merged timeline persists: a store rebuilt from the same
+    disk storage serves the appended commits."""
+    storage = DiskRepoStorage(tmp_path / "store")
+    first = JobStore(storage=storage)
+    first.store_repo("repo-1", "https://example.com/r.git",
+                     [_commit("c1", "first")])
+    first.append_commits("repo-1", [_commit("c2", "second")], 10)
+
+    reloaded = JobStore(storage=DiskRepoStorage(tmp_path / "store"))
+    repo = reloaded.get_repo("repo-1")
+    assert [c.sha for c in repo["commits"]] == ["c2", "c1"]
+
+
 def test_get_intent_drops_stale_disk_entry_even_when_unlink_fails(
         monkeypatch, tmp_path):
     # A stale on-disk entry whose delete fails must still read as a miss,

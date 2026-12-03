@@ -176,6 +176,44 @@ class JobStore:
         with self._lock:
             return self._repos.get(repo_id)
 
+    def find_repo_id_by_url(self, repo_url: str) -> str | None:
+        """Repo id already stored for this URL, or None.
+
+        The re-ingest path (v2 item 2) reuses it so a second ingest
+        of the same URL extends the same repo instead of minting a
+        second one. Stored repos are hydrated from storage on
+        construction, so this covers persisted repos too.
+        """
+        with self._lock:
+            for repo_id, repo in self._repos.items():
+                if repo.get("repo_url") == repo_url:
+                    return repo_id
+        return None
+
+    def append_commits(self, repo_id: str, new_commits: list[ParsedCommit],
+                       max_commits: int) -> list[ParsedCommit] | None:
+        """Prepend new commits (newest-first) to a stored repo.
+
+        Dedupes by sha and caps the history at max_commits, so a
+        re-ingest keeps one timeline per repo id. Returns the merged
+        list, or None when the repo is unknown.
+        """
+        with self._lock:
+            repo = self._repos.get(repo_id)
+            if repo is None:
+                return None
+            seen = {c.sha for c in new_commits}
+            merged = list(new_commits)
+            for commit in repo["commits"]:
+                if commit.sha not in seen:
+                    seen.add(commit.sha)
+                    merged.append(commit)
+            repo["commits"] = merged[:max(1, max_commits)]
+            repo["parsed_at"] = _now()
+            if self._storage is not None:
+                self._storage.save_repo(repo_id, repo)
+            return repo["commits"]
+
 
 store = JobStore()
 

@@ -111,6 +111,58 @@ def test_diff_for_unknown_sha_raises(sample_repo: Path):
         git_parser.diff_for_commit(sample_repo, "0" * 40)
 
 
+def test_fetch_new_commits_returns_only_new_commits(
+        tmp_path: Path, sample_repo: Path):
+    """v2 item 2 slice 1: after two more commits land upstream, a fetch
+    returns exactly those two, newest-first, and the clone's HEAD has
+    moved; a second fetch with the new HEAD finds nothing new."""
+    dest = tmp_path / "clone"
+    git_parser.clone_repo(str(sample_repo), dest, depth=10)
+    old_head = git_parser.head_sha(dest)
+    assert old_head is not None
+
+    (sample_repo / "extra.py").write_text("x = 2\n")
+    _git(sample_repo, "add", ".")
+    _git(sample_repo, "commit", "-m", "add extra")
+    (sample_repo / "extra.py").write_text("x = 2\nx = 3\n")
+    _git(sample_repo, "add", ".")
+    _git(sample_repo, "commit", "-m", "tweak extra")
+
+    new_commits, new_head = git_parser.fetch_new_commits(dest, old_head)
+    assert [c.message for c in new_commits] == ["tweak extra", "add extra"]
+    assert new_head != old_head
+    assert git_parser.head_sha(dest) == new_head
+
+    again, same_head = git_parser.fetch_new_commits(dest, new_head)
+    assert again == []
+    assert same_head == new_head
+
+
+def test_fetch_new_commits_rejects_rewritten_history(
+        tmp_path: Path, sample_repo: Path):
+    """A force-pushed (rewritten) upstream must not merge two
+    histories: the fetch raises, so the caller falls back to a full
+    re-clone instead."""
+    dest = tmp_path / "clone"
+    git_parser.clone_repo(str(sample_repo), dest, depth=10)
+    old_head = git_parser.head_sha(dest)
+
+    _git(sample_repo, "reset", "--hard", "HEAD~2")
+    (sample_repo / "other.py").write_text("y = 1\n")
+    _git(sample_repo, "add", ".")
+    _git(sample_repo, "commit", "-m", "rewritten history")
+
+    with pytest.raises(ValueError, match="history was rewritten"):
+        git_parser.fetch_new_commits(dest, old_head)
+
+
+def test_head_sha_none_for_empty_repo(tmp_path: Path):
+    repo = tmp_path / "empty"
+    repo.mkdir()
+    _git(repo, "init")
+    assert git_parser.head_sha(repo) is None
+
+
 def test_validate_repo_url_accepts_local_path(sample_repo: Path):
     assert (git_parser.validate_repo_url(str(sample_repo), allow_local=True)
             == str(sample_repo))
