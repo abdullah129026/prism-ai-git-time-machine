@@ -137,11 +137,15 @@ class JobStore:
                     continue
         return list(found.values())
 
-    def create(self, repo_url: str, max_commits: int) -> Job:
+    def create(self, repo_url: str, max_commits: int,
+               repo_id: str | None = None) -> Job:
+        """Mint a job. A caller that already resolved the URL to a
+        stored repo id (v2 item 2 re-ingest) passes it so the job
+        extends that repo instead of minting a second one."""
         job = Job(
             job_id=uuid.uuid4().hex,
             repo_url=repo_url,
-            repo_id=uuid.uuid4().hex[:12],
+            repo_id=repo_id or uuid.uuid4().hex[:12],
             max_commits=max_commits,
         )
         with self._lock:
@@ -222,11 +226,39 @@ def repo_dir(repo_id: str) -> Path:
     return get_settings().data_dir / "repos" / repo_id
 
 
+def _run_incremental(job_id: str, job: Job, dest: Path,
+                     existing: dict) -> None:
+    """Fetch only the commits after the stored HEAD and merge them in.
+
+    Raises ValueError when the stored HEAD is not an ancestor of the
+    new HEAD (rewritten history) or the clone dir is not a git repo:
+    the caller falls back to a full re-clone under the same repo id.
+    """
+    settings = get_settings()
+    old_head = existing["commits"][0].sha
+    store.update(job_id, status="fetching",
+                 stage_detail=f"fetching new commits for {job.repo_url}")
+    new_commits, _new_head = git_parser.fetch_new_commits(
+        dest, old_head, max_commits=job.max_commits,
+        timeout=settings.clone_timeout_seconds)
+    if not new_commits:
+        store.update(job_id, status="ready",
+                     stage_detail="already up to date",
+                     commits_parsed=0, finished_at=_now())
+        return
+    store.append_commits(job.repo_id, new_commits, job.max_commits)
+    store.update(job_id, status="ready",
+                 stage_detail=f"added {len(new_commits)} new commits",
+                 commits_parsed=len(new_commits), finished_at=_now())
+
+
 def run_ingest(job_id: str) -> None:
     """Background task: clone the repo and walk its history.
 
-    Never raises — failures are recorded on the job so that
-    GET /repos/{job_id} can report them.
+    A repeat ingest of a URL whose repo is already stored fetches only
+    the commits after the stored HEAD (v2 item 2) instead of cloning
+    and parsing the full history again. Never raises — failures are
+    recorded on the job so that GET /repos/{job_id} can report them.
     """
     settings = get_settings()
     job = store.get(job_id)
@@ -234,6 +266,18 @@ def run_ingest(job_id: str) -> None:
         return
     dest = repo_dir(job.repo_id)
     try:
+        existing = store.get_repo(job.repo_id)
+        if (existing is not None and existing.get("commits")
+                and dest.is_dir()):
+            try:
+                _run_incremental(job_id, job, dest, existing)
+                return
+            except ValueError:
+                # History was rewritten upstream (or the clone dir is
+                # not a git repo): drop the stale clone and re-clone
+                # in full under the same repo id instead of merging
+                # two histories.
+                shutil.rmtree(dest, ignore_errors=True)
         store.update(job_id, status="cloning",
                      stage_detail=f"cloning {job.repo_url}")
         git_parser.clone_repo(job.repo_url, dest,

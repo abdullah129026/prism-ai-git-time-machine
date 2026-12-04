@@ -194,7 +194,7 @@ export interface IngestJobResponse {
 export interface JobStatus {
   job_id: string;
   repo_id: string;
-  /** queued | cloning | parsing | ready | error — matches backend jobs.py */
+  /** queued | cloning | fetching | parsing | ready | error — matches backend jobs.py */
   status: string;
   stage_detail: string;
   commits_parsed: number;

@@ -45,6 +45,46 @@ def test_ingest_accepts_repo_and_reports_progress(sample_repo: Path):
     assert status["error"] is None
 
 
+def test_second_ingest_of_same_url_reuses_repo_id_and_adds_only_new_commits(
+        sample_repo: Path):
+    """v2 item 2 slice 2: a second ingest of the same URL fetches only
+    the commits after the stored HEAD and extends the same repo id, so
+    the timeline shows old and new commits under one repo id. A third
+    ingest with nothing new is a no-op under the same id."""
+    first = client.post("/repos", json={"repo_url": str(sample_repo),
+                                        "max_commits": 10})
+    assert first.status_code == 202
+    first_status = client.get(f"/repos/{first.json()['job_id']}").json()
+    assert first_status["status"] == "ready"
+    assert first_status["commits_parsed"] == 2
+    repo_id = first_status["repo_id"]
+
+    (sample_repo / "extra.py").write_text("x = 2\n")
+    _git(sample_repo, "add", ".")
+    _git(sample_repo, "commit", "-m", "add extra")
+
+    second = client.post("/repos", json={"repo_url": str(sample_repo),
+                                         "max_commits": 10})
+    assert second.status_code == 202
+    second_status = client.get(f"/repos/{second.json()['job_id']}").json()
+    assert second_status["status"] == "ready"
+    assert second_status["repo_id"] == repo_id
+    assert second_status["commits_parsed"] == 1  # only the new commit
+
+    timeline = client.get(f"/repos/{repo_id}/timeline").json()
+    assert timeline["commit_count"] == 3
+    assert [n["message"] for n in timeline["nodes"]] == [
+        "add extra", "second commit", "initial commit"]
+
+    third = client.post("/repos", json={"repo_url": str(sample_repo),
+                                        "max_commits": 10})
+    third_status = client.get(f"/repos/{third.json()['job_id']}").json()
+    assert third_status["status"] == "ready"
+    assert third_status["repo_id"] == repo_id
+    assert third_status["commits_parsed"] == 0
+    assert client.get(f"/repos/{repo_id}/timeline").json()["commit_count"] == 3
+
+
 def test_ingest_rejects_bad_url():
     resp = client.post("/repos", json={"repo_url": "ftp://example.com/x.git"})
     assert resp.status_code == 400

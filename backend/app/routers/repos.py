@@ -40,7 +40,12 @@ def ingest_repo(body: IngestRequest, background: BackgroundTasks) -> IngestRespo
         repo_url = git_parser.validate_repo_url(body.repo_url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    job = store.create(repo_url, min(body.max_commits, settings.max_commits))
+    # A repeat ingest of a stored URL extends that repo (v2 item 2):
+    # the job carries the existing repo id so the timeline stays one
+    # repo instead of minting a second one.
+    existing_repo_id = store.find_repo_id_by_url(repo_url)
+    job = store.create(repo_url, min(body.max_commits, settings.max_commits),
+                       repo_id=existing_repo_id)
     background.add_task(run_ingest, job.job_id)
     return IngestResponse(job_id=job.job_id, status=job.status)
 
