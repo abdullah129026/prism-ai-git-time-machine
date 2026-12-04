@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Search, X } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { commitMatchesFilter, usePrismStore } from "@/lib/store";
 
 /** Timeline filters: free-text query (message, author, sha) + author
@@ -55,9 +57,9 @@ export default function FilterBar() {
           size={13}
           className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-ink-faint"
         />
-        <input
+        <Input
           ref={inputRef}
-          className="input-dark !w-44 py-1 pl-7 !text-xs"
+          className="h-8 w-44 pl-7 font-mono text-xs"
           placeholder="Filter commits…"
           title="Filter by message, author, or sha prefix ( / )"
           spellCheck={false}
@@ -69,8 +71,10 @@ export default function FilterBar() {
           aria-label="Filter commits"
         />
       </div>
+      {/* Native select on the Input geometry: no Select component exists
+          yet (no Radix), same pattern as BranchCompare. */}
       <select
-        className="input-dark !w-auto cursor-pointer !py-1 !text-xs"
+        className="h-8 w-auto cursor-pointer rounded-md border border-line bg-surface px-2 font-mono text-xs text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
         value={filterAuthor ?? ""}
         onChange={(e) => setFilterAuthor(e.target.value || null)}
         aria-label="Filter by author"
@@ -88,14 +92,16 @@ export default function FilterBar() {
           <span className="font-mono text-xs text-ink-faint">
             {matchCount} of {timeline?.nodes.length ?? 0}
           </span>
-          <button
-            className="btn-quiet !border-0 !px-2 !py-1"
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 w-8 px-0"
             onClick={clearFilters}
             aria-label="Clear filters"
             title="Clear filters"
           >
             <X size={14} />
-          </button>
+          </Button>
         </>
       )}
     </div>
