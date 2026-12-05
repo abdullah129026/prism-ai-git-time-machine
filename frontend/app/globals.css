@@ -130,24 +130,4 @@ body {
   .kbd {
     @apply inline-flex items-center rounded border hairline bg-elevated px-1.5 py-0.5 font-mono text-xs text-ink-dim;
   }
-
-  /* Primary action — the single accent color. */
-  .btn-accent {
-    @apply inline-flex items-center gap-1.5 rounded bg-accent px-3 py-1.5 text-sm font-medium text-on-accent transition-colors duration-150 hover:bg-accent-deep disabled:opacity-40;
-  }
-
-  .btn-quiet {
-    @apply inline-flex items-center gap-1.5 rounded border hairline bg-surface px-3 py-1.5 text-sm text-ink transition-colors duration-150 hover:bg-elevated;
-  }
-
-  .input-dark {
-    @apply w-full rounded border hairline bg-surface px-3 py-1.5 font-mono text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none;
-  }
-
-  /* Timeline scrubber: single accent color, dense track. */
-  .prism-range {
-    accent-color: #5e6ad2;
-    height: 20px;
-    cursor: pointer;
-  }
 }
