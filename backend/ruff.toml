@@ -1,0 +1,5 @@
+# The backend package `app` is first-party code, not a third-party install.
+# Without this, ruff's isort rules sort `app` imports into the third-party
+# block and flag every test file that keeps them in their own section.
+[lint.isort]
+known-first-party = ["app"]
