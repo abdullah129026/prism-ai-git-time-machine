@@ -3,6 +3,8 @@
 import { Component, type ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
 
+import { Button } from "./ui/button";
+
 interface ErrorBoundaryProps {
   children: ReactNode;
   /** What crashed, e.g. "3D scene". */
@@ -39,13 +41,14 @@ export default class ErrorBoundary extends Component<
           <p className="max-w-md font-mono text-xs text-danger">
             {error.message}
           </p>
-          <button
-            className="btn-quiet"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => this.setState({ error: null })}
           >
             <RotateCcw size={14} />
             Retry
-          </button>
+          </Button>
         </div>
       );
     }

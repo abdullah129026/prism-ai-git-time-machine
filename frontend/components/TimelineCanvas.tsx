@@ -17,6 +17,8 @@ import FilterBar from "./FilterBar";
 import Scrubber from "./Scrubber";
 import Timeline2D from "./Timeline2D";
 import { layoutTimeline } from "./scene/layout";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
 
 /** The R3F canvas is client-only — three.js needs the DOM. */
 const Scene3D = dynamic(() => import("./Scene3D"), {
@@ -42,39 +44,41 @@ function ViewToolbar({ is2D }: { is2D: boolean }) {
   const setViewMode = usePrismStore((s) => s.setViewMode);
   const commitCount = usePrismStore((s) => s.timeline?.nodes.length ?? 0);
 
-  const btn = (active: boolean) =>
-    active
-      ? "btn-accent !border-0 !px-2.5 !py-1 !text-xs"
-      : "btn-quiet !border-0 !px-2.5 !py-1 !text-xs";
-
+  // Segmented control: the active view is the filled primary Button,
+  // the inactive one is ghost, so the toggle reads as one control.
   return (
     <div className="absolute left-3 top-3 z-10 flex items-center gap-1 rounded border hairline bg-surface p-1">
-      <button
-        className={btn(viewMode === "timeline")}
+      <Button
+        variant={viewMode === "timeline" ? "primary" : "ghost"}
+        size="sm"
+        className="h-7 px-2.5"
         onClick={() => setViewMode("timeline")}
         aria-pressed={viewMode === "timeline"}
       >
         <GitCommitHorizontal size={14} />
         Timeline
-      </button>
-      <button
-        className={btn(viewMode === "city")}
+      </Button>
+      <Button
+        variant={viewMode === "city" ? "primary" : "ghost"}
+        size="sm"
+        className="h-7 px-2.5"
         onClick={() => setViewMode("city")}
         aria-pressed={viewMode === "city"}
       >
         <Building2 size={14} />
         City
-      </button>
+      </Button>
       <span className="px-2 font-mono text-xs text-ink-faint">
         {commitCount} commits
       </span>
       {is2D && (
-        <span
-          className="mr-1 rounded border hairline px-1.5 py-0.5 font-mono text-xs text-ink-faint"
+        <Badge
+          variant="secondary"
+          className="mr-1 font-mono"
           title="2D view: small screen, touch device, or no WebGL"
         >
           2D
-        </span>
+        </Badge>
       )}
     </div>
   );
@@ -177,13 +181,14 @@ export default function TimelineCanvas() {
               {timelineError}
             </p>
           )}
-          <button
-            className="btn-quiet"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => repoId && loadTimeline(repoId)}
           >
             <RotateCcw size={14} />
             Retry
-          </button>
+          </Button>
         </div>
       )}
 
