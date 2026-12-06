@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Protocol
 
 from app.services.git_parser import FileChange, ParsedCommit
-from app.services.jobs import Job
+from app.services.jobs import Job, Stage
 
 
 class RepoStorage(Protocol):
@@ -125,6 +125,19 @@ class DiskRepoStorage:
             return None
         if not isinstance(data, dict):
             return None
+        # Jobs written before v2 item 3 have no "stages" key: the
+        # dataclass default covers that. Stage dicts become Stage
+        # objects; a malformed entry is dropped, never fatal.
+        stages = data.get("stages")
+        if isinstance(stages, list):
+            data = dict(data)
+            data["stages"] = [
+                Stage(name=s["name"],
+                      status=s.get("status", "pending"),
+                      error=s.get("error"))
+                for s in stages
+                if isinstance(s, dict) and isinstance(s.get("name"), str)
+            ]
         try:
             return Job(**data)
         except TypeError:

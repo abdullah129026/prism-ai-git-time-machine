@@ -43,6 +43,11 @@ def test_ingest_accepts_repo_and_reports_progress(sample_repo: Path):
     assert status["commits_parsed"] == 2
     assert status["repo_id"]
     assert status["error"] is None
+    # v2 item 3 slice 1: the status endpoint reports per-stage progress.
+    assert status["stages"] == [
+        {"name": "clone", "status": "done", "error": None},
+        {"name": "parse", "status": "done", "error": None},
+    ]
 
 
 def test_second_ingest_of_same_url_reuses_repo_id_and_adds_only_new_commits(
@@ -70,6 +75,11 @@ def test_second_ingest_of_same_url_reuses_repo_id_and_adds_only_new_commits(
     assert second_status["status"] == "ready"
     assert second_status["repo_id"] == repo_id
     assert second_status["commits_parsed"] == 1  # only the new commit
+    # v2 item 3 slice 1: an incremental run reports the fetch stage,
+    # not a second clone.
+    assert second_status["stages"] == [
+        {"name": "fetch", "status": "done", "error": None},
+    ]
 
     timeline = client.get(f"/repos/{repo_id}/timeline").json()
     assert timeline["commit_count"] == 3

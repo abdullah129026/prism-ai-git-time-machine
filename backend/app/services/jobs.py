@@ -10,6 +10,7 @@ from __future__ import annotations
 import shutil
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +30,25 @@ def _now() -> str:
 
 
 @dataclass
+class Stage:
+    """One named step of an ingest run (v2 item 3).
+
+    Status is pending | running | done | failed | skipped. The stage
+    list records what the job actually ran: a full ingest runs clone
+    then parse, an incremental ingest runs fetch (fetch_new_commits
+    fetches and parses the new range in one step). Intent warming and
+    embedding indexing are not ingest stages: they still run on
+    demand from the analyze routes, so they never appear here; the
+    model is a plain list, so a later slice can add stages if that
+    ever moves into the pipeline.
+    """
+
+    name: str
+    status: str = "pending"  # pending | running | done | failed | skipped
+    error: str | None = None
+
+
+@dataclass
 class Job:
     job_id: str
     repo_url: str
@@ -40,6 +60,7 @@ class Job:
     error: str | None = None
     created_at: str = field(default_factory=_now)
     finished_at: str | None = None
+    stages: list[Stage] = field(default_factory=list)
 
 
 class JobStore:
@@ -166,6 +187,42 @@ class JobStore:
                 setattr(job, key, value)
             self._save_job_locked(job)
 
+    def init_stages(self, job_id: str, names: list[str]) -> None:
+        """Set the stage list for a run, all pending.
+
+        Called once at the start of a run (full ingest: clone, parse;
+        incremental: fetch). Replaces any list from an earlier attempt
+        of the same job, so a fallback re-clone after a failed fetch
+        starts from a clean stage list.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            job.stages = [Stage(name=name) for name in names]
+            self._save_job_locked(job)
+
+    def set_stage(self, job_id: str, name: str, status: str,
+                  error: str | None = None) -> None:
+        """Move one named stage to a status, persisting the job.
+
+        A stage not in the list is appended, so a stage added by a
+        later slice still records on jobs created before it existed.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            for stage in job.stages:
+                if stage.name == name:
+                    stage.status = status
+                    stage.error = error
+                    break
+            else:
+                job.stages.append(Stage(name=name, status=status,
+                                        error=error))
+            self._save_job_locked(job)
+
     def store_repo(self, repo_id: str, repo_url: str, commits: list[ParsedCommit]) -> None:
         with self._lock:
             self._repos[repo_id] = {
@@ -222,6 +279,24 @@ class JobStore:
 store = JobStore()
 
 
+@contextmanager
+def _stage(job_id: str, name: str):
+    """Mark a stage running, then done, or failed with the error.
+
+    The failure is recorded on the stage and re-raised: the caller
+    still decides what the job as a whole does (retry, fall back, or
+    fail), but the stage list always says which step broke and which
+    steps never ran. Later slices build the retry on this record.
+    """
+    store.set_stage(job_id, name, "running")
+    try:
+        yield
+    except Exception as exc:
+        store.set_stage(job_id, name, "failed", error=str(exc)[:500])
+        raise
+    store.set_stage(job_id, name, "done")
+
+
 def repo_dir(repo_id: str) -> Path:
     return get_settings().data_dir / "repos" / repo_id
 
@@ -238,9 +313,11 @@ def _run_incremental(job_id: str, job: Job, dest: Path,
     old_head = existing["commits"][0].sha
     store.update(job_id, status="fetching",
                  stage_detail=f"fetching new commits for {job.repo_url}")
-    new_commits, _new_head = git_parser.fetch_new_commits(
-        dest, old_head, max_commits=job.max_commits,
-        timeout=settings.clone_timeout_seconds)
+    store.init_stages(job_id, ["fetch"])
+    with _stage(job_id, "fetch"):
+        new_commits, _new_head = git_parser.fetch_new_commits(
+            dest, old_head, max_commits=job.max_commits,
+            timeout=settings.clone_timeout_seconds)
     if not new_commits:
         store.update(job_id, status="ready",
                      stage_detail="already up to date",
@@ -278,14 +355,18 @@ def run_ingest(job_id: str) -> None:
                 # in full under the same repo id instead of merging
                 # two histories.
                 shutil.rmtree(dest, ignore_errors=True)
+        store.init_stages(job_id, ["clone", "parse"])
         store.update(job_id, status="cloning",
                      stage_detail=f"cloning {job.repo_url}")
-        git_parser.clone_repo(job.repo_url, dest,
-                              timeout=settings.clone_timeout_seconds,
-                              depth=job.max_commits)
+        with _stage(job_id, "clone"):
+            git_parser.clone_repo(job.repo_url, dest,
+                                  timeout=settings.clone_timeout_seconds,
+                                  depth=job.max_commits)
         store.update(job_id, status="parsing",
                      stage_detail="walking commit history")
-        commits = git_parser.walk_history(dest, max_commits=job.max_commits)
+        with _stage(job_id, "parse"):
+            commits = git_parser.walk_history(dest,
+                                              max_commits=job.max_commits)
         store.store_repo(job.repo_id, job.repo_url, commits)
         store.update(job_id, status="ready",
                      stage_detail=f"parsed {len(commits)} commits",

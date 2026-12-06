@@ -25,6 +25,12 @@ class IngestResponse(BaseModel):
     status: str
 
 
+class StageResponse(BaseModel):
+    name: str
+    status: str  # pending | running | done | failed | skipped
+    error: str | None = None
+
+
 class JobStatusResponse(BaseModel):
     job_id: str
     repo_id: str
@@ -32,6 +38,7 @@ class JobStatusResponse(BaseModel):
     stage_detail: str
     commits_parsed: int
     error: str | None = None
+    stages: list[StageResponse] = []
 
 
 @router.post("", response_model=IngestResponse, status_code=202)
@@ -93,4 +100,6 @@ def job_status(job_id: str) -> JobStatusResponse:
         stage_detail=job.stage_detail,
         commits_parsed=job.commits_parsed,
         error=job.error,
+        stages=[StageResponse(name=s.name, status=s.status, error=s.error)
+                for s in job.stages],
     )

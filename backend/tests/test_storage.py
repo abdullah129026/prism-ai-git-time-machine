@@ -43,6 +43,40 @@ def test_store_survives_recreation_against_same_dir(tmp_path):
     assert restored.commits_parsed == 1
 
 
+def test_job_stages_survive_recreation(tmp_path):
+    """v2 item 3 slice 1: a job's stage list persists through the
+    disk storage, so a restarted backend still reports which stage a
+    job reached."""
+    first = JobStore(storage=DiskRepoStorage(tmp_path))
+    job = first.create("https://example.com/repo.git", 10)
+    first.init_stages(job.job_id, ["clone", "parse"])
+    first.set_stage(job.job_id, "clone", "done")
+    first.set_stage(job.job_id, "parse", "failed", error="walk died")
+
+    second = JobStore(storage=DiskRepoStorage(tmp_path))
+    restored = second.get(job.job_id)
+    assert [(s.name, s.status, s.error) for s in restored.stages] == [
+        ("clone", "done", None), ("parse", "failed", "walk died")]
+
+
+def test_legacy_job_without_stages_still_loads(tmp_path):
+    """Jobs written before v2 item 3 carry no "stages" key: they load
+    with an empty stage list instead of being dropped."""
+    jobs_dir = tmp_path / "jobs"
+    jobs_dir.mkdir()
+    (jobs_dir / "old-job.json").write_text(json.dumps({
+        "job_id": "old-job", "repo_url": "https://example.com/r.git",
+        "repo_id": "repo-1", "max_commits": 10, "status": "ready",
+        "stage_detail": "parsed 1 commits", "commits_parsed": 1,
+        "error": None, "created_at": "2026-01-01T00:00:00+00:00",
+        "finished_at": "2026-01-01T00:01:00+00:00"}))
+    second = JobStore(storage=DiskRepoStorage(tmp_path))
+    restored = second.get("old-job")
+    assert restored is not None
+    assert restored.status == "ready"
+    assert restored.stages == []
+
+
 def test_attach_storage_hydrates_store_from_disk(tmp_path):
     # Lifespan wiring: a store created empty, then attached to the disk
     # root a previous process wrote to, serves that process's repos and

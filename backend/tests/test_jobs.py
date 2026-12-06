@@ -124,6 +124,21 @@ def test_run_ingest_records_failure_on_job():
     assert "scheme" in updated.error
 
 
+def test_failed_clone_marks_clone_stage_failed_and_parse_pending():
+    """v2 item 3 slice 1: a failed clone records the failure on the
+    clone stage and leaves parse pending (never ran), so a later
+    retry knows exactly where to resume."""
+    job = store.create("gopher://example.com/repo.git", 10)
+    run_ingest(job.job_id)
+    updated = store.get(job.job_id)
+    assert updated.status == "error"
+    assert [(s.name, s.status) for s in updated.stages] == [
+        ("clone", "failed"), ("parse", "pending")]
+    assert updated.stages[0].error
+    assert "scheme" in updated.stages[0].error
+    assert updated.stages[1].error is None
+
+
 def test_failed_ingest_removes_partial_clone(monkeypatch):
     # A clone that dies halfway must not leave a partial repo dir behind:
     # failed ingests would otherwise accumulate disk silently.
