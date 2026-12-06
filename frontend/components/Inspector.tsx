@@ -81,7 +81,7 @@ export default function Inspector() {
   }, [repoId, selectedCommit, attempt]);
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-l hairline bg-surface">
+    <aside className="flex h-[42%] w-full shrink-0 flex-col border-t hairline bg-surface md:h-full md:w-80 md:border-l md:border-t-0">
       <div className="flex items-center justify-between border-b hairline px-4 py-3">
         <h2 className="text-sm font-medium text-ink">Inspector</h2>
         {selectedCommit && (

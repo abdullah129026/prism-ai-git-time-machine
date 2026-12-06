@@ -51,7 +51,7 @@ export default function FilterBar() {
   const active = filterQuery.trim() !== "" || filterAuthor !== null;
 
   return (
-    <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+    <div className="absolute right-3 top-16 z-10 flex items-center gap-1.5 sm:top-3">
       <div className="relative">
         <Search
           size={13}

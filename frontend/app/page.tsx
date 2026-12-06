@@ -8,7 +8,7 @@ export default function Home() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-canvas text-ink">
       <TopBar />
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <TimelineCanvas />
         <Inspector />
       </div>

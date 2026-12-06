@@ -109,8 +109,15 @@ export default function Timeline2D({
     return map;
   }, [ordered, filterQuery, filterAuthor]);
 
+  // Top padding clears the floating ViewToolbar + FilterBar on small
+  // screens (stacked bars occupy the top ~100px of the canvas); the 2D
+  // SVG is short, so without it the first nodes sit under the bars and
+  // cannot be tapped. Desktop keeps the v1 top-aligned layout.
   return (
-    <div className="h-full overflow-auto bg-canvas" data-testid="timeline-2d">
+    <div
+      className="h-full overflow-auto bg-canvas pt-[104px] md:pt-0"
+      data-testid="timeline-2d"
+    >
       <svg
         width={width}
         height={height}
