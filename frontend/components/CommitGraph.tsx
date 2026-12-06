@@ -7,6 +7,7 @@ import { Html } from "@react-three/drei";
 import type { TimelineNode } from "@/lib/api";
 import { commitMatchesFilter, usePrismStore } from "@/lib/store";
 import { formatShortDate, type TimelineLayout } from "./scene/layout";
+import { useTooltipShift } from "./scene/useTooltipShift";
 
 interface CommitGraphProps {
   layout: TimelineLayout;
@@ -104,6 +105,17 @@ export default function CommitGraph({
   const selected = selectedSha ? layout.bySha.get(selectedSha) : undefined;
   const hoveredNode = hovered != null ? layout.nodes[hovered] : undefined;
   const hoveredMeta = hoveredNode ? metaBySha.get(hoveredNode.sha) : undefined;
+  // Shift the tooltip sideways near the canvas edges so its w-64 box never
+  // clips off-screen (the canvas container hides overflow).
+  const tooltipShift = useTooltipShift(
+    hoveredNode
+      ? [
+          hoveredNode.x,
+          hoveredNode.y + hoveredNode.radius + 0.9,
+          hoveredNode.z,
+        ]
+      : null,
+  );
 
   return (
     <group>
@@ -187,7 +199,12 @@ export default function CommitGraph({
           zIndexRange={[20, 0]}
           style={{ pointerEvents: "none" }}
         >
-          <div className="pointer-events-none w-64 -translate-x-1/2 -translate-y-full rounded border hairline bg-elevated p-2.5">
+          <div
+            className="pointer-events-none w-64 rounded border hairline bg-elevated p-2.5"
+            style={{
+              transform: `translateX(calc(-50% + ${tooltipShift}px)) translateY(-100%)`,
+            }}
+          >
             <p className="font-mono text-xs text-accent">
               {hoveredMeta.sha.slice(0, 7)}
             </p>

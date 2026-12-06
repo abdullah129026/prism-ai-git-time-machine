@@ -6,6 +6,7 @@ import { Html } from "@react-three/drei";
 
 import type { FileChurn, TimelineNode } from "@/lib/api";
 import { layoutCity } from "./scene/layout";
+import { useTooltipShift } from "./scene/useTooltipShift";
 
 interface CityViewProps {
   files: FileChurn[];
@@ -47,6 +48,11 @@ export default function CityView({ files, nodes, selectedSha, onSelect }: CityVi
   }, [layout, tmpColor]);
 
   const hoveredB = hovered != null ? layout.buildings[hovered] : undefined;
+  // Shift the tooltip sideways near the canvas edges so its w-64 box never
+  // clips off-screen (the canvas container hides overflow).
+  const tooltipShift = useTooltipShift(
+    hoveredB ? [hoveredB.x, hoveredB.h + 0.8, hoveredB.z] : null,
+  );
 
   // nodes arrive newest-first, so the first commit seen per path is its latest
   const latestShaByPath = useMemo(() => {
@@ -126,7 +132,12 @@ export default function CityView({ files, nodes, selectedSha, onSelect }: CityVi
           zIndexRange={[20, 0]}
           style={{ pointerEvents: "none" }}
         >
-          <div className="pointer-events-none w-64 -translate-x-1/2 -translate-y-full rounded border hairline bg-elevated p-2.5">
+          <div
+            className="pointer-events-none w-64 rounded border hairline bg-elevated p-2.5"
+            style={{
+              transform: `translateX(calc(-50% + ${tooltipShift}px)) translateY(-100%)`,
+            }}
+          >
             <p className="truncate font-mono text-xs text-ink">
               {hoveredB.path}
             </p>
