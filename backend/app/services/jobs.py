@@ -302,18 +302,22 @@ def repo_dir(repo_id: str) -> Path:
 
 
 def _run_incremental(job_id: str, job: Job, dest: Path,
-                     existing: dict) -> None:
+                     existing: dict, reset_stages: bool = True) -> None:
     """Fetch only the commits after the stored HEAD and merge them in.
 
     Raises ValueError when the stored HEAD is not an ancestor of the
     new HEAD (rewritten history) or the clone dir is not a git repo:
     the caller falls back to a full re-clone under the same repo id.
+    A retry (v2 item 3) passes reset_stages=False so the failed
+    fetch stage keeps its record instead of starting from a clean
+    stage list.
     """
     settings = get_settings()
     old_head = existing["commits"][0].sha
     store.update(job_id, status="fetching",
                  stage_detail=f"fetching new commits for {job.repo_url}")
-    store.init_stages(job_id, ["fetch"])
+    if reset_stages:
+        store.init_stages(job_id, ["fetch"])
     with _stage(job_id, "fetch"):
         new_commits, _new_head = git_parser.fetch_new_commits(
             dest, old_head, max_commits=job.max_commits,
@@ -342,10 +346,18 @@ def run_ingest(job_id: str) -> None:
     if job is None:
         return
     dest = repo_dir(job.repo_id)
+    # True once this run holds a good clone: the incremental branch
+    # starts from one, the full branch gains one after the clone
+    # stage. A failure after that point must keep the clone, so a
+    # retry can re-run the failed stage alone (v2 item 3); only a
+    # failure before or during the clone leaves a partial dir behind
+    # to clean up.
+    clone_done = False
     try:
         existing = store.get_repo(job.repo_id)
         if (existing is not None and existing.get("commits")
                 and dest.is_dir()):
+            clone_done = True
             try:
                 _run_incremental(job_id, job, dest, existing)
                 return
@@ -355,6 +367,7 @@ def run_ingest(job_id: str) -> None:
                 # in full under the same repo id instead of merging
                 # two histories.
                 shutil.rmtree(dest, ignore_errors=True)
+                clone_done = False
         store.init_stages(job_id, ["clone", "parse"])
         store.update(job_id, status="cloning",
                      stage_detail=f"cloning {job.repo_url}")
@@ -362,6 +375,7 @@ def run_ingest(job_id: str) -> None:
             git_parser.clone_repo(job.repo_url, dest,
                                   timeout=settings.clone_timeout_seconds,
                                   depth=job.max_commits)
+        clone_done = True
         store.update(job_id, status="parsing",
                      stage_detail="walking commit history")
         with _stage(job_id, "parse"):
@@ -372,9 +386,67 @@ def run_ingest(job_id: str) -> None:
                      stage_detail=f"parsed {len(commits)} commits",
                      commits_parsed=len(commits), finished_at=_now())
     except Exception as exc:  # noqa: BLE001 — surfaced via job status
-        # A failed ingest must not leave a partial clone behind: it wastes
-        # disk, and nothing distinguishes it from a usable repo later.
-        # The dir is always data_dir/repos/<uuid>, created by this job.
-        shutil.rmtree(dest, ignore_errors=True)
+        # A failed clone must not leave a partial clone behind: it
+        # wastes disk, and nothing distinguishes it from a usable
+        # repo later. A failed parse or fetch keeps the good clone
+        # (see clone_done): retry_ingest resumes from it. The dir
+        # is always data_dir/repos/<uuid>, created by this job.
+        if not clone_done:
+            shutil.rmtree(dest, ignore_errors=True)
         store.update(job_id, status="error", stage_detail="ingest failed",
                      error=str(exc)[:500], finished_at=_now())
+
+
+def retry_ingest(job_id: str) -> bool:
+    """Retry only the failed stage of a failed ingest (v2 item 3).
+
+    Returns True when a retry ran, False when there is nothing to
+    retry (unknown job, job not failed, or no failed stage). A failed
+    parse re-runs the walk against the clone the first attempt left
+    behind, and a failed fetch re-fetches only the new range: neither
+    clones a second time. A failed clone, or a missing clone dir,
+    falls back to a full run_ingest. Never raises — failures are
+    recorded on the job so GET /repos/{job_id} can report them.
+    """
+    job = store.get(job_id)
+    if job is None or job.status != "error":
+        return False
+    failed = [s for s in job.stages if s.status == "failed"]
+    if not failed:
+        return False
+    name = failed[0].name
+    dest = repo_dir(job.repo_id)
+    if name == "parse" and dest.is_dir():
+        try:
+            store.update(job_id, status="parsing",
+                         stage_detail="retrying parse stage", error=None)
+            with _stage(job_id, "parse"):
+                commits = git_parser.walk_history(
+                    dest, max_commits=job.max_commits)
+            store.store_repo(job.repo_id, job.repo_url, commits)
+            store.update(job_id, status="ready",
+                         stage_detail=f"parsed {len(commits)} commits",
+                         commits_parsed=len(commits), finished_at=_now())
+        except Exception as exc:  # noqa: BLE001 — surfaced via job status
+            store.update(job_id, status="error",
+                         stage_detail="retry failed",
+                         error=str(exc)[:500], finished_at=_now())
+        return True
+    if name == "fetch" and dest.is_dir():
+        existing = store.get_repo(job.repo_id)
+        if existing is not None and existing.get("commits"):
+            try:
+                _run_incremental(job_id, job, dest, existing,
+                                 reset_stages=False)
+            except ValueError:
+                # Rewritten history during the retry: drop the stale
+                # clone and re-clone in full under the same repo id.
+                shutil.rmtree(dest, ignore_errors=True)
+                run_ingest(job_id)
+            except Exception as exc:  # noqa: BLE001 — job status
+                store.update(job_id, status="error",
+                             stage_detail="retry failed",
+                             error=str(exc)[:500], finished_at=_now())
+            return True
+    run_ingest(job_id)
+    return True

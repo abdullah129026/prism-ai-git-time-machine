@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.services import git_parser
-from app.services.jobs import run_ingest, store
+from app.services.jobs import retry_ingest, run_ingest, store
 
 router = APIRouter()
 settings = get_settings()
@@ -86,6 +86,27 @@ def demo_status() -> DemoResponse:
     if repo_id is not None and store.get_repo(repo_id) is not None:
         return DemoResponse(enabled=True, repo_id=repo_id, status="ready")
     return DemoResponse(enabled=True, status="seeding")
+
+
+@router.post("/{job_id}/retry", response_model=IngestResponse,
+               status_code=202)
+def retry_repo(job_id: str, background: BackgroundTasks) -> IngestResponse:
+    """Retry only the failed stage of a failed ingest (v2 item 3).
+
+    A failed parse or fetch resumes against the clone the first
+    attempt left behind, with no second clone; a failed clone
+    re-runs the full ingest. 409 when the job has no failed stage
+    to retry, 404 for an unknown job.
+    """
+    job = store.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job_id")
+    if job.status != "error" or not any(
+            s.status == "failed" for s in job.stages):
+        raise HTTPException(status_code=409,
+                            detail="job has no failed stage to retry")
+    background.add_task(retry_ingest, job.job_id)
+    return IngestResponse(job_id=job.job_id, status=job.status)
 
 
 @router.get("/{job_id}", response_model=JobStatusResponse)
