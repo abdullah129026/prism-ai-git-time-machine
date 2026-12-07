@@ -359,8 +359,18 @@ def ownership(repo_id: str, path: str | None = None) -> OwnershipResponse:
         try:
             resolved = target.resolve()
             inside = resolved.is_relative_to(root.resolve())
-            text = (target.read_text(encoding="utf-8")
-                    if inside and target.is_file() else "")
+            # Bound the read to the chunk index's per-file cap: the
+            # whole file used to be embedded here, so one 26 MB file
+            # cost ~4 s of CPU and ~300 MB of RSS in embed_text.
+            # The prefix is enough for a similarity query, and the
+            # replace keeps a cut multi-byte char at the boundary
+            # from failing the decode.
+            if inside and target.is_file():
+                with target.open("rb") as f:
+                    raw = f.read(embeddings_service.MAX_FILE_BYTES)
+                text = raw.decode("utf-8", errors="replace")
+            else:
+                text = ""
         except OSError:
             text = ""
         if text:

@@ -194,16 +194,55 @@ def test_ownership_unreadable_related_file_falls_back_to_no_related(
         analyze_router.embeddings_service, "similar_chunks",
         lambda repo_id_, text, **kw: seen.append(text) or [])
 
-    orig_read_text = Path.read_text
+    orig_open = Path.open
 
-    def _read_text(self, *args, **kwargs):
+    def _open(self, *args, **kwargs):
         if self.name == "auth.py":
             raise OSError("unreadable")
-        return orig_read_text(self, *args, **kwargs)
+        return orig_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", _read_text)
+    monkeypatch.setattr(Path, "open", _open)
     body = client.get("/repos/own-api-unreadable/ownership",
                       params={"path": "auth.py"}).json()
     assert body["owners"]
     assert body["related_paths"] == []
     assert seen == []
+
+
+def test_ownership_caps_embedded_text_for_huge_file(
+        tmp_path: Path, monkeypatch):
+    """Security pass 2026-12-07 (C3, confirmed medium): the ownership
+    route used to read the whole ?path= file and embed all of it, so a
+    26 MB file cost ~4 s of CPU and ~300 MB of RSS in embed_text. It
+    now embeds at most MAX_FILE_BYTES, the same bound the chunk index
+    already uses, and the endpoint still answers."""
+    from app.routers import analyze as analyze_router
+    from app.services import embeddings as embeddings_service
+
+    repo = tmp_path / "big"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "alice@example.com")
+    _git(repo, "config", "user.name", "Alice")
+    (repo / "big.py").write_text(
+        "".join(f"value_{i} = {i}\n" for i in range(50000)))
+    assert (repo / "big.py").stat().st_size > embeddings_service.MAX_FILE_BYTES
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add big file")
+
+    resp = client.post("/repos", json={"repo_url": str(repo)})
+    assert resp.status_code == 202
+    status = client.get(f"/repos/{resp.json()['job_id']}").json()
+    assert status["status"] == "ready"
+    repo_id = status["repo_id"]
+
+    seen: list[str] = []
+    monkeypatch.setattr(
+        analyze_router.embeddings_service, "similar_chunks",
+        lambda repo_id_, text, **kw: seen.append(text) or [])
+    body = client.get(f"/repos/{repo_id}/ownership",
+                      params={"path": "big.py"})
+    assert body.status_code == 200
+    assert body.json()["path"] == "big.py"
+    assert len(seen) == 1
+    assert len(seen[0]) <= embeddings_service.MAX_FILE_BYTES
