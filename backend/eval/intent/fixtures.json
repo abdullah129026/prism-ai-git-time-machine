@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "repo": "abdullah129026/prism-ai-git-time-machine",
+  "note": "Real commits from this repo. Labels were written by a human reading each message and diff (Dec 2026). Keywords are the substrings the scorer requires in the generated field; keep them to concepts the diff forces any correct answer to name.",
+  "cases": [
+    {
+      "sha": "17338d185bd7001c15c2c44bd378713eab517013",
+      "short_sha": "17338d1",
+      "message": "fix: cap ownership similarity read at 200 KB (security pass C3)",
+      "diff": "diff --git a/backend/app/routers/analyze.py b/backend/app/routers/analyze.py\nindex 5cdb04d..cb70662 100644\n--- a/backend/app/routers/analyze.py\n+++ b/backend/app/routers/analyze.py\n@@ -359,8 +359,18 @@ def ownership(repo_id: str, path: str | None = None) -> OwnershipResponse:\n         try:\n             resolved = target.resolve()\n             inside = resolved.is_relative_to(root.resolve())\n-            text = (target.read_text(encoding=\"utf-8\")\n-                    if inside and target.is_file() else \"\")\n+            # Bound the read to the chunk index's per-file cap: the\n+            # whole file used to be embedded here, so one 26 MB file\n+            # cost ~4 s of CPU and ~300 MB of RSS in embed_text.\n+            # The prefix is enough for a similarity query, and the\n+            # replace keeps a cut multi-byte char at the boundary\n+            # from failing the decode.\n+            if inside and target.is_file():\n+                with target.open(\"rb\") as f:\n+                    raw = f.read(embeddings_service.MAX_FILE_BYTES)\n+                text = raw.decode(\"utf-8\", errors=\"replace\")\n+            else:\n+                text = \"\"\n         except OSError:\n             text = \"\"\n         if text:\ndiff --git a/backend/tests/test_ownership_api.py b/backend/tests/test_ownership_api.py\nindex 7e6bb6e..26c67b2 100644\n--- a/backend/tests/test_ownership_api.py\n+++ b/backend/tests/test_ownership_api.py\n@@ -194,16 +194,55 @@ def test_ownership_unreadable_related_file_falls_back_to_no_related(\n         analyze_router.embeddings_service, \"similar_chunks\",\n         lambda repo_id_, text, **kw: seen.append(text) or [])\n \n-    orig_read_text = Path.read_text\n+    orig_open = Path.open\n \n-    def _read_text(self, *args, **kwargs):\n+    def _open(self, *args, **kwargs):\n         if self.name == \"auth.py\":\n             raise OSError(\"unreadable\")\n-        return orig_read_text(self, *args, **kwargs)\n+        return orig_open(self, *args, **kwargs)\n \n-    monkeypatch.setattr(Path, \"read_text\", _read_text)\n+    monkeypatch.setattr(Path, \"open\", _open)\n     body = client.get(\"/repos/own-api-unreadable/ownership\",\n                       params={\"path\": \"auth.py\"}).json()\n     assert body[\"owners\"]\n     assert body[\"related_paths\"] == []\n     assert seen == []\n+\n+\n+def test_ownership_caps_embedded_text_for_huge_file(\n+        tmp_path: Path, monkeypatch):\n+    \"\"\"Security pass 2026-12-07 (C3, confirmed medium): the ownership\n+    route used to read the whole ?path= file and embed all of it, so a\n+    26 MB file cost ~4 s of CPU and ~300 MB of RSS in embed_text. It\n+    now embeds at most MAX_FILE_BYTES, the same bound the chunk index\n+    already uses, and the endpoint still answers.\"\"\"\n+    from app.routers import analyze as analyze_router\n+    from app.services import embeddings as embeddings_service\n+\n+    repo = tmp_path / \"big\"\n+    repo.mkdir()\n+    _git(repo, \"init\")\n+    _git(repo, \"config\", \"user.email\", \"alice@example.com\")\n+    _git(repo, \"config\", \"user.name\", \"Alice\")\n+    (repo / \"big.py\").write_text(\n+        \"\".join(f\"value_{i} = {i}\\n\" for i in range(50000)))\n+    assert (repo / \"big.py\").stat().st_size > embeddings_service.MAX_FILE_BYTES\n+    _git(repo, \"add\", \".\")\n+    _git(repo, \"commit\", \"-m\", \"add big file\")\n+\n+    resp = client.post(\"/repos\", json={\"repo_url\": str(repo)})\n+    assert resp.status_code == 202\n+    status = client.get(f\"/repos/{resp.json()['job_id']}\").json()\n+    assert status[\"status\"] == \"ready\"\n+    repo_id = status[\"repo_id\"]\n+\n+    seen: list[str] = []\n+    monkeypatch.setattr(\n+        analyze_router.embeddings_service, \"similar_chunks\",\n+        lambda repo_id_, text, **kw: seen.append(text) or [])\n+    body = client.get(f\"/repos/{repo_id}/ownership\",\n+                      params={\"path\": \"big.py\"})\n+    assert body.status_code == 200\n+    assert body.json()[\"path\"] == \"big.py\"\n+    assert len(seen) == 1\n+    assert len(seen[0]) <= embeddings_service.MAX_FILE_BYTES\n",
+      "labels": {
+        "why": {
+          "text": "Cap the ownership similarity read at 200 KB so a huge file no longer costs seconds of CPU and hundreds of MB of memory in the embed step.",
+          "keywords": [
+            "200"
+          ]
+        },
+        "bug_fixed": {
+          "text": "The ownership endpoint read and embedded the whole requester-chosen file, so one 26 MB file cost ~4 s of CPU and ~300 MB of memory.",
+          "keywords": [
+            "memory"
+          ]
+        },
+        "risk": {
+          "text": "Ownership for very large files is now judged on the first 200 KB only, so the similarity signal for huge files is truncated.",
+          "keywords": [
+            "truncat"
+          ]
+        }
+      }
+    },
+    {
+      "sha": "e3de2b866bbbba1471c25c6b8054d00db179eb9d",
+      "short_sha": "e3de2b8",
+      "message": "fix: stack the explorer shell below md so the 390px layout is usable",
+      "diff": "diff --git a/frontend/app/page.tsx b/frontend/app/page.tsx\nindex 2f19019..cc9a1bc 100644\n--- a/frontend/app/page.tsx\n+++ b/frontend/app/page.tsx\n@@ -8,7 +8,7 @@ export default function Home() {\n   return (\n     <div className=\"flex h-screen flex-col overflow-hidden bg-canvas text-ink\">\n       <TopBar />\n-      <div className=\"flex min-h-0 flex-1\">\n+      <div className=\"flex min-h-0 flex-1 flex-col md:flex-row\">\n         <TimelineCanvas />\n         <Inspector />\n       </div>\ndiff --git a/frontend/components/FilterBar.tsx b/frontend/components/FilterBar.tsx\nindex eae697a..b9227ff 100644\n--- a/frontend/components/FilterBar.tsx\n+++ b/frontend/components/FilterBar.tsx\n@@ -51,7 +51,7 @@ export default function FilterBar() {\n   const active = filterQuery.trim() !== \"\" || filterAuthor !== null;\n \n   return (\n-    <div className=\"absolute right-3 top-3 z-10 flex items-center gap-1.5\">\n+    <div className=\"absolute right-3 top-16 z-10 flex items-center gap-1.5 sm:top-3\">\n       <div className=\"relative\">\n         <Search\n           size={13}\ndiff --git a/frontend/components/Inspector.tsx b/frontend/components/Inspector.tsx\nindex 8e0101e..c621581 100644\n--- a/frontend/components/Inspector.tsx\n+++ b/frontend/components/Inspector.tsx\n@@ -81,7 +81,7 @@ export default function Inspector() {\n   }, [repoId, selectedCommit, attempt]);\n \n   return (\n-    <aside className=\"flex h-full w-80 shrink-0 flex-col border-l hairline bg-surface\">\n+    <aside className=\"flex h-[42%] w-full shrink-0 flex-col border-t hairline bg-surface md:h-full md:w-80 md:border-l md:border-t-0\">\n       <div className=\"flex items-center justify-between border-b hairline px-4 py-3\">\n         <h2 className=\"text-sm font-medium text-ink\">Inspector</h2>\n         {selectedCommit && (\ndiff --git a/frontend/components/Timeline2D.tsx b/frontend/components/Timeline2D.tsx\nindex eaa4521..4ab7c07 100644\n--- a/frontend/components/Timeline2D.tsx\n+++ b/frontend/components/Timeline2D.tsx\n@@ -109,8 +109,15 @@ export default function Timeline2D({\n     return map;\n   }, [ordered, filterQuery, filterAuthor]);\n \n+  // Top padding clears the floating ViewToolbar + FilterBar on small\n+  // screens (stacked bars occupy the top ~100px of the canvas); the 2D\n+  // SVG is short, so without it the first nodes sit under the bars and\n+  // cannot be tapped. Desktop keeps the v1 top-aligned layout.\n   return (\n-    <div className=\"h-full overflow-auto bg-canvas\" data-testid=\"timeline-2d\">\n+    <div\n+      className=\"h-full overflow-auto bg-canvas pt-[104px] md:pt-0\"\n+      data-testid=\"timeline-2d\"\n+    >\n       <svg\n         width={width}\n         height={height}\n",
+      "labels": {
+        "why": {
+          "text": "Stack the timeline and inspector vertically below the md breakpoint so the 390px layout is usable instead of squeezing both side by side.",
+          "keywords": [
+            "stack"
+          ]
+        },
+        "bug_fixed": {
+          "text": "On narrow screens the side-by-side explorer shell made the 390px layout unusable, with the first timeline nodes hidden under the floating bars.",
+          "keywords": [
+            "layout"
+          ]
+        },
+        "risk": {
+          "text": "The stacked inspector takes 42% of the height on small screens, leaving less room for the timeline itself.",
+          "keywords": [
+            "small"
+          ]
+        }
+      }
+    },
+    {
+      "sha": "8761db517f17c3f50aa0aea44df080fc8aa7361e",
+      "short_sha": "8761db5",
+      "message": "fix(ci): declare app first-party in ruff config so the import gate passes",
+      "diff": "diff --git a/backend/ruff.toml b/backend/ruff.toml\nnew file mode 100644\nindex 0000000..dcfc73e\n--- /dev/null\n+++ b/backend/ruff.toml\n@@ -0,0 +1,5 @@\n+# The backend package `app` is first-party code, not a third-party install.\n+# Without this, ruff's isort rules sort `app` imports into the third-party\n+# block and flag every test file that keeps them in their own section.\n+[lint.isort]\n+known-first-party = [\"app\"]\n",
+      "labels": {
+        "why": {
+          "text": "Tell ruff that app is first-party code so its isort rules stop flagging test files that keep app imports in their own section.",
+          "keywords": [
+            "ruff"
+          ]
+        },
+        "bug_fixed": {
+          "text": "CI failed the import gate because ruff sorted app imports into the third-party block.",
+          "keywords": [
+            "import"
+          ]
+        },
+        "risk": {
+          "text": "Config-only change; no runtime behavior changes.",
+          "keywords": [
+            "config"
+          ]
+        }
+      }
+    },
+    {
+      "sha": "113e5e830b4423f1401dd3bb1f10b55470454308",
+      "short_sha": "113e5e8",
+      "message": "chore: remove unused design-system compat classes (.btn-accent, .btn-quiet, .input-dark, .prism-range)",
+      "diff": "diff --git a/frontend/app/globals.css b/frontend/app/globals.css\nindex ba2e9aa..7c54d7d 100644\n--- a/frontend/app/globals.css\n+++ b/frontend/app/globals.css\n@@ -130,24 +130,4 @@ body {\n   .kbd {\n     @apply inline-flex items-center rounded border hairline bg-elevated px-1.5 py-0.5 font-mono text-xs text-ink-dim;\n   }\n-\n-  /* Primary action \u2014 the single accent color. */\n-  .btn-accent {\n-    @apply inline-flex items-center gap-1.5 rounded bg-accent px-3 py-1.5 text-sm font-medium text-on-accent transition-colors duration-150 hover:bg-accent-deep disabled:opacity-40;\n-  }\n-\n-  .btn-quiet {\n-    @apply inline-flex items-center gap-1.5 rounded border hairline bg-surface px-3 py-1.5 text-sm text-ink transition-colors duration-150 hover:bg-elevated;\n-  }\n-\n-  .input-dark {\n-    @apply w-full rounded border hairline bg-surface px-3 py-1.5 font-mono text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none;\n-  }\n-\n-  /* Timeline scrubber: single accent color, dense track. */\n-  .prism-range {\n-    accent-color: #5e6ad2;\n-    height: 20px;\n-    cursor: pointer;\n-  }\n }\n",
+      "labels": {
+        "why": {
+          "text": "Delete the unused design-system compatibility classes (.btn-accent, .btn-quiet, .input-dark, .prism-range) now that every component uses the design system primitives.",
+          "keywords": [
+            "unused"
+          ]
+        },
+        "bug_fixed": null,
+        "risk": {
+          "text": "If any component still referenced one of the removed classes it would lose its styling.",
+          "keywords": [
+            "styl"
+          ]
+        }
+      }
+    },
+    {
+      "sha": "996355e1691b0e342c1964e7954d840b965de86e",
+      "short_sha": "996355e",
+      "message": "Call Bedrock mantle over plain httpx; the Groq SDK appends /openai/v1 to any base_url and mantle 404s the doubled path",
+      "diff": "diff --git a/backend/app/config.py b/backend/app/config.py\nindex 974d8b8..79bf127 100644\n--- a/backend/app/config.py\n+++ b/backend/app/config.py\n@@ -47,7 +47,7 @@ class Settings(BaseSettings):\n     # Amazon Bedrock via the OpenAI-compatible mantle endpoint (primary\n     # provider when set: Groq's free limits run out after a few requests).\n     bedrock_api_key: str = \"\"\n-    bedrock_model: str = \"qwen.qwen3-vl-235b-a22b-instruct\"\n+    bedrock_model: str = \"qwen.qwen3-32b\"\n     bedrock_base_url: str = \"https://bedrock-mantle.us-east-1.api.aws/v1\"\n     qdrant_url: str = \"http://localhost:6333\"\n \ndiff --git a/backend/app/services/intent.py b/backend/app/services/intent.py\nindex cf070a5..2032fcc 100644\n--- a/backend/app/services/intent.py\n+++ b/backend/app/services/intent.py\n@@ -190,8 +190,15 @@ def _groq_complete(messages: list[dict]) -> str:\n     return response.choices[0].message.content or \"\"\n \n \n-def _bedrock_client():\n-    from groq import Groq\n+def _bedrock_complete(messages: list[dict]) -> str:\n+    \"\"\"One Bedrock (mantle) chat completion; returns the raw content string.\n+\n+    Plain httpx on purpose: the Groq SDK appends its own /openai/v1 path\n+    segment to any base_url it is given, so a call aimed at mantle's\n+    /v1/chat/completions actually landed on /v1/openai/v1/chat/completions\n+    and mantle answered 404. Mantle speaks plain OpenAI-compatible HTTP.\n+    \"\"\"\n+    import httpx\n \n     from app.config import get_settings\n \n@@ -199,26 +206,20 @@ def _bedrock_client():\n     if not settings.bedrock_api_key:\n         raise IntentUnavailableError(\n             \"Bedrock API key not configured \u2014 set PRISM_BEDROCK_API_KEY\")\n-    # ponytail: the installed Groq SDK is an OpenAI-compatible client, so\n-    # pointing its base_url at the Bedrock mantle endpoint reaches AWS\n-    # with no new dependency.\n-    key = settings.bedrock_api_key\n-    return Groq(api_key=key, base_url=settings.bedrock_base_url)\n-\n-\n-def _bedrock_complete(messages: list[dict]) -> str:\n-    \"\"\"One Bedrock (mantle) chat completion; returns the raw content string.\"\"\"\n-    from app.config import get_settings\n-\n-    client = _bedrock_client()\n-    response = client.chat.completions.create(\n-        model=get_settings().bedrock_model,\n-        messages=messages,\n-        temperature=0.2,\n-        max_tokens=600,\n-        response_format={\"type\": \"json_object\"},\n+    response = httpx.post(\n+        f\"{settings.bedrock_base_url.rstrip('/')}/chat/completions\",\n+        headers={\"Authorization\": f\"Bearer {settings.bedrock_api_key}\"},\n+        json={\n+            \"model\": settings.bedrock_model,\n+            \"messages\": messages,\n+            \"temperature\": 0.2,\n+            \"max_tokens\": 600,\n+            \"response_format\": {\"type\": \"json_object\"},\n+        },\n+        timeout=60,\n     )\n-    return response.choices[0].message.content or \"\"\n+    response.raise_for_status()\n+    return response.json()[\"choices\"][0][\"message\"][\"content\"] or \"\"\n \n \n def _gemini_complete(messages: list[dict]) -> str:\ndiff --git a/backend/tests/test_intent.py b/backend/tests/test_intent.py\nindex 78ca2b0..c7ebb91 100644\n--- a/backend/tests/test_intent.py\n+++ b/backend/tests/test_intent.py\n@@ -152,38 +152,58 @@ def test_bedrock_wins_over_gemini_and_groq():\n     assert result.model == \"qwen.qwen3-32b\"\n \n \n-def test_bedrock_client_points_at_mantle_base_url():\n+def _fake_bedrock_response(payload: dict):\n+    body = {\"choices\": [{\"message\": {\"content\": json.dumps(payload)}}]}\n+    return SimpleNamespace(\n+        raise_for_status=lambda: None,\n+        json=lambda: body,\n+    )\n+\n+\n+def _recording_post(payload: dict, captured: dict):\n+    def post(url, headers=None, json=None, timeout=None):\n+        captured[\"url\"] = url\n+        captured[\"headers\"] = headers\n+        captured[\"json\"] = json\n+        return _fake_bedrock_response(payload)\n+\n+    return post\n+\n+\n+def test_bedrock_complete_posts_to_mantle_chat_completions():\n     settings = _settings_with(bedrock=\"bkey\")\n-    sentinel = object()\n-    with patch(\"app.config.get_settings\", return_value=settings), patch(\"groq.Groq\", return_value=sentinel) as groq_cls:\n-        assert intent_module._bedrock_client() is sentinel\n-    groq_cls.assert_called_once_with(\n-        api_key=\"bkey\",\n-        base_url=\"https://bedrock-mantle.us-east-1.api.aws/v1\")\n+    captured: dict = {}\n+    with patch(\"app.config.get_settings\", return_value=settings), patch(\n+            \"httpx.post\", _recording_post(INTENT_PAYLOAD, captured)):\n+        result = intent_module._bedrock_complete(build_prompt(\"msg\", \"diff\"))\n+    assert captured[\"url\"] == (\n+        \"https://bedrock-mantle.us-east-1.api.aws/v1/chat/completions\")\n+    assert captured[\"headers\"][\"Authorization\"] == \"Bearer bkey\"\n+    assert result == json.dumps(INTENT_PAYLOAD)\n \n \n def test_bedrock_complete_sends_configured_model():\n     settings = _settings_with(bedrock=\"bkey\",\n                               bedrock_model=\"qwen.qwen3-vl-235b-a22b-instruct\")\n     captured: dict = {}\n-    client = _recording_client(INTENT_PAYLOAD, captured)\n-    with patch(\"app.config.get_settings\", return_value=settings), patch.object(intent_module, \"_bedrock_client\", return_value=client):\n+    with patch(\"app.config.get_settings\", return_value=settings), patch(\n+            \"httpx.post\", _recording_post(INTENT_PAYLOAD, captured)):\n         result = intent_module._bedrock_complete(build_prompt(\"msg\", \"diff\"))\n     assert result == json.dumps(INTENT_PAYLOAD)\n-    assert captured[\"model\"] == \"qwen.qwen3-vl-235b-a22b-instruct\"\n-    assert captured[\"response_format\"] == {\"type\": \"json_object\"}\n+    assert captured[\"json\"][\"model\"] == \"qwen.qwen3-vl-235b-a22b-instruct\"\n+    assert captured[\"json\"][\"response_format\"] == {\"type\": \"json_object\"}\n \n \n-def test_generate_intent_end_to_end_via_stubbed_bedrock_client():\n-    \"\"\"Provider selection plus the real Bedrock call shape plus parsing,\n-    wired together with the client stubbed at the mantle boundary.\"\"\"\n+def test_generate_intent_end_to_end_via_stubbed_bedrock_http():\n+    \"\"\"Provider selection plus the real Bedrock HTTP call shape plus parsing,\n+    wired together with httpx stubbed at the mantle boundary.\"\"\"\n     settings = _settings_with(bedrock=\"bkey\")\n-    with patch(\"app.config.get_settings\", return_value=settings), patch.object(intent_module, \"_bedrock_client\",\n-                      return_value=_fake_client(INTENT_PAYLOAD)):\n+    captured: dict = {}\n+    with patch(\"app.config.get_settings\", return_value=settings), patch(\n+            \"httpx.post\", _recording_post(INTENT_PAYLOAD, captured)):\n         result = generate_intent(\"abc123\", \"bump timeout\", \"+timeout=90\")\n     assert result.why == INTENT_PAYLOAD[\"why\"]\n     assert result.confidence == pytest.approx(0.85)\n-    assert result.model == \"qwen.qwen3-32b\"\n \n \n def test_bedrock_without_key_raises():\n",
+      "labels": {
+        "why": {
+          "text": "Call the Bedrock mantle endpoint over plain httpx because the Groq SDK appends /openai/v1 to any base_url, so calls landed on a doubled path and mantle answered 404.",
+          "keywords": [
+            "404"
+          ]
+        },
+        "bug_fixed": {
+          "text": "Bedrock intent calls failed with 404 because the Groq SDK doubled the /openai/v1 path segment onto the mantle URL.",
+          "keywords": [
+            "404"
+          ]
+        },
+        "risk": {
+          "text": "Bedrock calls now depend on plain httpx instead of the SDK, so error handling and retries differ from the Groq path.",
+          "keywords": [
+            "bedrock"
+          ]
+        }
+      }
+    },
+    {
+      "sha": "2db52654ef7ebd1f8bd00c00e65f92dd68c5a351",
+      "short_sha": "2db5265",
+      "message": "fix: clamp 3D hover tooltips inside the canvas so edge commits stay readable",
+      "diff": "diff --git a/frontend/components/CityView.tsx b/frontend/components/CityView.tsx\nindex 7addded..15ac6d2 100644\n--- a/frontend/components/CityView.tsx\n+++ b/frontend/components/CityView.tsx\n@@ -6,6 +6,7 @@ import { Html } from \"@react-three/drei\";\n \n import type { FileChurn, TimelineNode } from \"@/lib/api\";\n import { layoutCity } from \"./scene/layout\";\n+import { useTooltipShift } from \"./scene/useTooltipShift\";\n \n interface CityViewProps {\n   files: FileChurn[];\n@@ -47,6 +48,11 @@ export default function CityView({ files, nodes, selectedSha, onSelect }: CityVi\n   }, [layout, tmpColor]);\n \n   const hoveredB = hovered != null ? layout.buildings[hovered] : undefined;\n+  // Shift the tooltip sideways near the canvas edges so its w-64 box never\n+  // clips off-screen (the canvas container hides overflow).\n+  const tooltipShift = useTooltipShift(\n+    hoveredB ? [hoveredB.x, hoveredB.h + 0.8, hoveredB.z] : null,\n+  );\n \n   // nodes arrive newest-first, so the first commit seen per path is its latest\n   const latestShaByPath = useMemo(() => {\n@@ -126,7 +132,12 @@ export default function CityView({ files, nodes, selectedSha, onSelect }: CityVi\n           zIndexRange={[20, 0]}\n           style={{ pointerEvents: \"none\" }}\n         >\n-          <div className=\"pointer-events-none w-64 -translate-x-1/2 -translate-y-full rounded border hairline bg-elevated p-2.5\">\n+          <div\n+            className=\"pointer-events-none w-64 rounded border hairline bg-elevated p-2.5\"\n+            style={{\n+              transform: `translateX(calc(-50% + ${tooltipShift}px)) translateY(-100%)`,\n+            }}\n+          >\n             <p className=\"truncate font-mono text-xs text-ink\">\n               {hoveredB.path}\n             </p>\ndiff --git a/frontend/components/CommitGraph.tsx b/frontend/components/CommitGraph.tsx\nindex f7315d2..bf58cc3 100644\n--- a/frontend/components/CommitGraph.tsx\n+++ b/frontend/components/CommitGraph.tsx\n@@ -7,6 +7,7 @@ import { Html } from \"@react-three/drei\";\n import type { TimelineNode } from \"@/lib/api\";\n import { commitMatchesFilter, usePrismStore } from \"@/lib/store\";\n import { formatShortDate, type TimelineLayout } from \"./scene/layout\";\n+import { useTooltipShift } from \"./scene/useTooltipShift\";\n \n interface CommitGraphProps {\n   layout: TimelineLayout;\n@@ -104,6 +105,17 @@ export default function CommitGraph({\n   const selected = selectedSha ? layout.bySha.get(selectedSha) : undefined;\n   const hoveredNode = hovered != null ? layout.nodes[hovered] : undefined;\n   const hoveredMeta = hoveredNode ? metaBySha.get(hoveredNode.sha) : undefined;\n+  // Shift the tooltip sideways near the canvas edges so its w-64 box never\n+  // clips off-screen (the canvas container hides overflow).\n+  const tooltipShift = useTooltipShift(\n+    hoveredNode\n+      ? [\n+          hoveredNode.x,\n+          hoveredNode.y + hoveredNode.radius + 0.9,\n+          hoveredNode.z,\n+        ]\n+      : null,\n+  );\n \n   return (\n     <group>\n@@ -187,7 +199,12 @@ export default function CommitGraph({\n           zIndexRange={[20, 0]}\n           style={{ pointerEvents: \"none\" }}\n         >\n-          <div className=\"pointer-events-none w-64 -translate-x-1/2 -translate-y-full rounded border hairline bg-elevated p-2.5\">\n+          <div\n+            className=\"pointer-events-none w-64 rounded border hairline bg-elevated p-2.5\"\n+            style={{\n+              transform: `translateX(calc(-50% + ${tooltipShift}px)) translateY(-100%)`,\n+            }}\n+          >\n             <p className=\"font-mono text-xs text-accent\">\n               {hoveredMeta.sha.slice(0, 7)}\n             </p>\ndiff --git a/frontend/components/scene/useTooltipShift.ts b/frontend/components/scene/useTooltipShift.ts\nnew file mode 100644\nindex 0000000..db13171\n--- /dev/null\n+++ b/frontend/components/scene/useTooltipShift.ts\n@@ -0,0 +1,30 @@\n+import * as THREE from \"three\";\n+import { useThree } from \"@react-three/fiber\";\n+\n+/**\n+ * Horizontal pixel shift keeping a w-64 (256px) tooltip, centered on a 3D\n+ * point, inside the canvas. Returns 0 mid-canvas and up to +/-128px near\n+ * the edges, so the box never clips off-screen (the canvas container hides\n+ * overflow, so an unclamped tooltip at an edge commit was unreadable).\n+ * The tooltip div applies it as translateX(calc(-50% + shift px)).\n+ */\n+export function useTooltipShift(\n+  position: [number, number, number] | null,\n+): number {\n+  const camera = useThree((s) => s.camera);\n+  const size = useThree((s) => s.size);\n+  if (!position) return 0;\n+  const v = new THREE.Vector3(position[0], position[1], position[2]).project(\n+    camera,\n+  );\n+  if (v.z > 1) return 0; // behind the camera: no meaningful screen position\n+  const half = 128; // w-64\n+  const margin = 8;\n+  const screenX = (v.x * 0.5 + 0.5) * size.width;\n+  const left = screenX - half;\n+  const clamped = Math.min(\n+    Math.max(left, margin),\n+    size.width - half * 2 - margin,\n+  );\n+  return clamped - left;\n+}\n",
+      "labels": {
+        "why": {
+          "text": "Shift 3D hover tooltips sideways near the canvas edges so the 256px tooltip box never clips off-screen where the container hides overflow.",
+          "keywords": [
+            "tooltip"
+          ]
+        },
+        "bug_fixed": {
+          "text": "Hover tooltips on edge commits were clipped off-screen and unreadable because the canvas container hides overflow.",
+          "keywords": [
+            "tooltip"
+          ]
+        },
+        "risk": {
+          "text": "A wrong shift calculation could push tooltips over the wrong commit or off the other edge.",
+          "keywords": [
+            "tooltip"
+          ]
+        }
+      }
+    },
+    {
+      "sha": "23eb625d1b88fb4cf6662a77f94144f78d3204f6",
+      "short_sha": "23eb625",
+      "message": "feat: wake-and-retry for a sleeping backend with a calm waking notice",
+      "diff": "diff --git a/frontend/app/page.tsx b/frontend/app/page.tsx\nindex 9ac53c1..2f19019 100644\n--- a/frontend/app/page.tsx\n+++ b/frontend/app/page.tsx\n@@ -1,4 +1,5 @@\n import Inspector from \"@/components/Inspector\";\n+import ServerWakingNotice from \"@/components/ServerWakingNotice\";\n import TimelineCanvas from \"@/components/TimelineCanvas\";\n import TopBar from \"@/components/TopBar\";\n \n@@ -11,6 +12,7 @@ export default function Home() {\n         <TimelineCanvas />\n         <Inspector />\n       </div>\n+      <ServerWakingNotice />\n     </div>\n   );\n }\ndiff --git a/frontend/components/EmptyState.tsx b/frontend/components/EmptyState.tsx\nindex 0b34612..972f7de 100644\n--- a/frontend/components/EmptyState.tsx\n+++ b/frontend/components/EmptyState.tsx\n@@ -1,7 +1,7 @@\n \"use client\";\n \n import { useEffect } from \"react\";\n-import { FolderGit2, Play } from \"lucide-react\";\n+import { FolderGit2, Play, RotateCcw } from \"lucide-react\";\n import { usePrismStore } from \"@/lib/store\";\n import { Button } from \"@/components/ui/button\";\n import { Input } from \"@/components/ui/input\";\n@@ -89,7 +89,18 @@ export default function EmptyState() {\n         </p>\n       )}\n       {ingestStatus === \"error\" && ingestError && (\n-        <p role=\"alert\" className=\"max-w-md text-xs text-danger\">{ingestError}</p>\n+        <div role=\"alert\" className=\"flex max-w-md flex-col items-center gap-2\">\n+          <p className=\"text-xs text-danger\">{ingestError}</p>\n+          <Button\n+            variant=\"secondary\"\n+            size=\"sm\"\n+            onClick={submit}\n+            disabled={!repoUrl.trim()}\n+          >\n+            <RotateCcw size={14} />\n+            Retry\n+          </Button>\n+        </div>\n       )}\n       <p className=\"font-mono text-xs text-ink-faint\">\n         3D timeline: click a node, scrub the axis, or use \u2191 \u2193\ndiff --git a/frontend/components/ServerWakingNotice.tsx b/frontend/components/ServerWakingNotice.tsx\nnew file mode 100644\nindex 0000000..1a6b575\n--- /dev/null\n+++ b/frontend/components/ServerWakingNotice.tsx\n@@ -0,0 +1,39 @@\n+\"use client\";\n+\n+import { useEffect, useState } from \"react\";\n+import { Loader2 } from \"lucide-react\";\n+\n+import { isServerWaking, subscribeServerWaking } from \"@/lib/api\";\n+\n+/**\n+ * Calm global notice while the free-tier backend wakes from sleep.\n+ * The API client flags the waking state and retries on its own, so this\n+ * is purely informational: no error styling, nothing for the user to do.\n+ */\n+export default function ServerWakingNotice() {\n+  const [waking, setWaking] = useState(isServerWaking);\n+\n+  useEffect(() => subscribeServerWaking(setWaking), []);\n+\n+  if (!waking) return null;\n+\n+  return (\n+    <div\n+      role=\"status\"\n+      className=\"fixed bottom-4 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-start gap-3 rounded-md border border-line-2 bg-surface px-4 py-3 shadow-lg\"\n+    >\n+      <Loader2\n+        size={18}\n+        className=\"mt-0.5 shrink-0 animate-spin text-accent\"\n+        aria-hidden\n+      />\n+      <div>\n+        <p className=\"text-sm font-medium text-ink\">The server is waking up</p>\n+        <p className=\"mt-0.5 text-sm leading-relaxed text-ink-dim\">\n+          Free tier servers sleep when idle, so this can take a minute or\n+          two. Hang tight, no need to refresh.\n+        </p>\n+      </div>\n+    </div>\n+  );\n+}\ndiff --git a/frontend/lib/api.ts b/frontend/lib/api.ts\nindex f2956f2..ffffcb2 100644\n--- a/frontend/lib/api.ts\n+++ b/frontend/lib/api.ts\n@@ -45,42 +45,118 @@ export class ApiError extends Error {\n   }\n }\n \n-/** Bound on one request: the backend runs on a free tier that cold-starts,\n- *  so give it a full minute, but never hang the UI forever on a dead\n- *  connection \u2014 the store's ingest loop and timeline load have no other\n- *  way out of a stalled fetch. */\n+/** Bound on one attempt: the backend runs on a free tier that cold-starts,\n+ *  so give it a full minute, but never hang a single attempt forever on a\n+ *  dead connection. */\n const REQUEST_TIMEOUT_MS = 60_000;\n \n+/* ------------------------------------------------------------------ */\n+/* Wake-and-retry: the backend sleeps after ~15 idle minutes on the    */\n+/* free tier. A cold hit fails with a network error (\"Failed to        */\n+/* fetch\") or a gateway status while Render boots it, which reads      */\n+/* like a broken app. Instead, treat unreachable as \"server waking\":   */\n+/* flag it so the UI can show a calm notice, retry every few seconds   */\n+/* for about 3 minutes, and only then surface a plain error.           */\n+/* ------------------------------------------------------------------ */\n+\n+const WAKE_RETRY_INTERVAL_MS = 5_000;\n+const WAKE_WINDOW_MS = 180_000;\n+\n+const SERVER_UNREACHABLE_MESSAGE =\n+  \"Could not reach the server. It may still be starting up. Give it a moment and try again.\";\n+\n+let wakeCount = 0;\n+const wakeListeners = new Set<(waking: boolean) => void>();\n+\n+function emitWake() {\n+  const waking = wakeCount > 0;\n+  wakeListeners.forEach((listener) => listener(waking));\n+}\n+\n+function beginWake() {\n+  wakeCount += 1;\n+  if (wakeCount === 1) emitWake();\n+}\n+\n+function endWake() {\n+  wakeCount = Math.max(0, wakeCount - 1);\n+  if (wakeCount === 0) emitWake();\n+}\n+\n+/** Subscribe to \"server is waking\" changes; returns an unsubscribe fn. */\n+export function subscribeServerWaking(\n+  listener: (waking: boolean) => void,\n+): () => void {\n+  wakeListeners.add(listener);\n+  return () => {\n+    wakeListeners.delete(listener);\n+  };\n+}\n+\n+export function isServerWaking(): boolean {\n+  return wakeCount > 0;\n+}\n+\n+const sleep = (ms: number) =>\n+  new Promise((resolve) => setTimeout(resolve, ms));\n+\n+/** Fetch failures that mean \"no live server answered\", not a real error:\n+ *  a TypeError is the browser's network failure (\"Failed to fetch\"), and\n+ *  TimeoutError is our own per-attempt bound expiring on a hung socket. */\n+function isWakeFailure(err: unknown): boolean {\n+  if (err instanceof TypeError) return true;\n+  return err instanceof Error && err.name === \"TimeoutError\";\n+}\n+\n async function request<T>(path: string, init?: RequestInit): Promise<T> {\n   const headers = new Headers(init?.headers);\n   if (ACF_API_KEY) headers.set(\"x-api-key\", ACF_API_KEY);\n-  let res: Response;\n+  const deadline = Date.now() + WAKE_WINDOW_MS;\n+  let waking = false;\n   try {\n-    res = await fetch(`${API_BASE}${path}`, {\n-      ...init,\n-      headers,\n-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),\n-    });\n-  } catch (err) {\n-    if (err instanceof Error && err.name === \"TimeoutError\") {\n-      throw new ApiError(\n-        0,\n-        \"request timed out \u2014 the server may be waking up, try again\",\n-      );\n-    }\n-    throw err;\n-  }\n-  if (!res.ok) {\n-    let detail = `request failed (${res.status})`;\n-    try {\n-      const body = await res.json();\n-      if (typeof body?.detail === \"string\") detail = body.detail;\n-    } catch {\n-      /* keep default */\n+    for (;;) {\n+      let res: Response | null = null;\n+      let failure: unknown = null;\n+      try {\n+        res = await fetch(`${API_BASE}${path}`, {\n+          ...init,\n+          headers,\n+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),\n+        });\n+      } catch (err) {\n+        failure = err;\n+      }\n+      if (failure !== null && !isWakeFailure(failure)) throw failure;\n+      const gatewayDown =\n+        res !== null &&\n+        (res.status === 502 || res.status === 503 || res.status === 504);\n+      if (failure === null && res !== null && !gatewayDown) {\n+        // A live server answered: success, or a real HTTP error.\n+        if (!res.ok) {\n+          let detail = `request failed (${res.status})`;\n+          try {\n+            const body = await res.json();\n+            if (typeof body?.detail === \"string\") detail = body.detail;\n+          } catch {\n+            /* keep default */\n+          }\n+          throw new ApiError(res.status, detail);\n+        }\n+        return (await res.json()) as T;\n+      }\n+      // Unreachable, timed out, or a gateway error: probably waking up.\n+      if (Date.now() + WAKE_RETRY_INTERVAL_MS >= deadline) {\n+        throw new ApiError(0, SERVER_UNREACHABLE_MESSAGE);\n+      }\n+      if (!waking) {\n+        waking = true;\n+        beginWake();\n+      }\n+      await sleep(WAKE_RETRY_INTERVAL_MS);\n     }\n-    throw new ApiError(res.status, detail);\n+  } finally {\n+    if (waking) endWake();\n   }\n-  return res.json() as Promise<T>;\n }\n \n /** Why / what bug / what risk for one commit. Cached server-side. */\n",
+      "labels": {
+        "why": {
+          "text": "Treat an unreachable backend as waking up: show a calm notice and retry for about 3 minutes, because the free-tier backend sleeps after ~15 idle minutes and a cold hit reads like a broken app.",
+          "keywords": [
+            "waking"
+          ]
+        },
+        "bug_fixed": {
+          "text": "A cold hit on the sleeping backend failed with a network error and read like a broken app, with no retry and no explanation while the server was waking.",
+          "keywords": [
+            "waking"
+          ]
+        },
+        "risk": {
+          "text": "Retrying for up to 3 minutes can mask a genuinely dead backend, delaying the real error.",
+          "keywords": [
+            "retry"
+          ]
+        }
+      }
+    },
+    {
+      "sha": "1edf544417e7b55d1aa79076d2973e165fcdd317",
+      "short_sha": "1edf544",
+      "message": "feat: migrate OwnershipView to design system components (Button, Input)",
+      "diff": "diff --git a/frontend/components/OwnershipView.tsx b/frontend/components/OwnershipView.tsx\nindex 6801ea4..0ad1948 100644\n--- a/frontend/components/OwnershipView.tsx\n+++ b/frontend/components/OwnershipView.tsx\n@@ -1,7 +1,7 @@\n \"use client\";\n \n import { useState } from \"react\";\n-import { Loader2, Users } from \"lucide-react\";\n+import { Users } from \"lucide-react\";\n \n import {\n   ApiError,\n@@ -9,6 +9,8 @@ import {\n   type OwnershipResponse,\n } from \"@/lib/api\";\n import { usePrismStore } from \"@/lib/store\";\n+import { Button } from \"@/components/ui/button\";\n+import { Input } from \"@/components/ui/input\";\n \n type Status = \"idle\" | \"loading\" | \"ready\" | \"error\";\n \n@@ -57,8 +59,8 @@ export default function OwnershipView() {\n         <span className=\"text-xs text-ink-faint\">\n           File or directory (blank for the whole repo)\n         </span>\n-        <input\n-          className=\"input-dark mt-1 font-mono text-xs\"\n+        <Input\n+          className=\"mt-1 font-mono text-xs\"\n           value={path}\n           onChange={(e) => setPath(e.target.value)}\n           onKeyDown={(e) => {\n@@ -70,18 +72,16 @@ export default function OwnershipView() {\n         />\n       </label>\n \n-      <button\n+      <Button\n+        variant=\"secondary\"\n+        size=\"sm\"\n         onClick={run}\n-        disabled={status === \"loading\"}\n-        className=\"btn-quiet mt-3 text-xs\"\n+        loading={status === \"loading\"}\n+        className=\"mt-3\"\n       >\n-        {status === \"loading\" ? (\n-          <Loader2 size={14} className=\"animate-spin\" />\n-        ) : (\n-          <Users size={14} />\n-        )}\n+        {status !== \"loading\" && <Users size={14} />}\n         {status === \"loading\" ? \"Scoring\u2026\" : \"Find owners\"}\n-      </button>\n+      </Button>\n \n       {status === \"error\" && error && (\n         <p role=\"alert\" className=\"mt-3 text-xs text-danger\">{error}</p>\n",
+      "labels": {
+        "why": {
+          "text": "Migrate OwnershipView from hand-rolled input and button classes to the design system Input and Button so it matches the rest of the UI.",
+          "keywords": [
+            "design"
+          ]
+        },
+        "bug_fixed": null,
+        "risk": {
+          "text": "The design system Button and Input may style the form slightly differently from the hand-rolled classes they replace.",
+          "keywords": [
+            "styl"
+          ]
+        }
+      }
+    }
+  ]
+}
