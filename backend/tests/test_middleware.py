@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
 from app.middleware import (
+    CrossSitePostGuardMiddleware,
     HostGuardMiddleware,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
@@ -96,3 +97,29 @@ def test_host_guard_exempts_health_probes():
     client = TestClient(app)
     assert client.get("/health", headers={"host": "evil.com"}).status_code == 200
     assert client.get("/ready", headers={"host": "evil.com"}).status_code == 200
+
+
+def test_rate_limit_covers_job_retry():
+    # A failed-clone retry re-clones in full, so it draws from the
+    # ingest bucket; before this it matched no bucket at all.
+    app = RateLimitMiddleware(_ok_app, ingest_per_hour=2, intent_per_hour=100)
+    client = TestClient(app)
+    assert client.post("/repos/job-1/retry").status_code == 200
+    assert client.post("/repos/job-1/retry").status_code == 200
+    assert client.post("/repos/job-1/retry").status_code == 429
+    # The shared bucket: ingest is now limited too.
+    assert client.post("/repos").status_code == 429
+
+
+def test_cross_site_post_guard():
+    app = CrossSitePostGuardMiddleware(
+        _ok_app, allowed_origins=["https://prism.example.com"])
+    client = TestClient(app)
+    evil = {"Origin": "https://evil.example"}
+    assert client.post("/repos/job-1/retry", headers=evil).status_code == 403
+    good = {"Origin": "https://prism.example.com"}
+    assert client.post("/repos/job-1/retry", headers=good).status_code == 200
+    # Non-browser clients send no Origin and pass.
+    assert client.post("/repos/job-1/retry").status_code == 200
+    # Reads are not guarded here; the intent GET is a separate call.
+    assert client.get("/repos/abc/intent/def", headers=evil).status_code == 200

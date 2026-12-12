@@ -31,8 +31,12 @@ def _request_bucket(scope: Scope) -> str | None:
         return None
     method = scope["method"]
     path = scope["path"].rstrip("/") or "/"
-    if method == "POST" and path == "/repos":
-        return "ingest"  # clone = CPU + disk
+    if method == "POST" and (path == "/repos"
+                              or (path.startswith("/repos/")
+                                  and path.endswith("/retry"))):
+        # clone = CPU + disk; a failed-clone retry re-clones in full,
+        # so it draws from the same bucket (security pass 2026-12-12).
+        return "ingest"
     if "/intent/" in path or path.endswith("/intent/analyze"):
         return "intent"  # uncached call = paid Groq request
     return None
@@ -135,6 +139,34 @@ class HostGuardMiddleware:
             if host not in self._allowed:
                 response = JSONResponse(
                     {"detail": "invalid host header"}, status_code=400)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class CrossSitePostGuardMiddleware:
+    """Reject cross-site POSTs (security pass 2026-12-12, F3).
+
+    Body-less POSTs (job retry) are reachable from a cross-site form,
+    lending the visitor's IP to the per-IP rate-limit buckets. A POST
+    whose Origin header is present and not an allowed CORS origin is
+    refused; non-browser clients send no Origin and pass, and the real
+    frontend's origin is already in the CORS list or it could not read
+    responses anyway.
+    """
+
+    def __init__(self, app: ASGIApp, *, allowed_origins: list[str]) -> None:
+        self.app = app
+        self._allowed = {o.rstrip("/") for o in allowed_origins}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "POST":
+            headers = dict(scope.get("headers", []))
+            origin = headers.get(b"origin", b"").decode("latin1").rstrip("/")
+            if origin and "*" not in self._allowed \
+                    and origin not in self._allowed:
+                response = JSONResponse(
+                    {"detail": "cross-site POST refused"}, status_code=403)
                 await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)

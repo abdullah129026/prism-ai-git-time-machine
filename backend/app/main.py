@@ -15,6 +15,7 @@ from sentry_sdk.integrations.starlette import StarletteIntegration
 
 from app.config import Settings, get_settings
 from app.middleware import (
+    CrossSitePostGuardMiddleware,
     HostGuardMiddleware,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
@@ -116,6 +117,8 @@ app.add_middleware(
 # Added last so they run first (outermost): reject bad hosts, then rate
 # limit, then stamp security headers on the way out.
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(
+    CrossSitePostGuardMiddleware, allowed_origins=settings.cors_origin_list)
 app.add_middleware(
     RateLimitMiddleware,
     ingest_per_hour=settings.rate_limit_ingest_per_hour,
