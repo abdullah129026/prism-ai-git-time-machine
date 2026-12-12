@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "threshold": 0.5,
+  "note": "Fixture branch pairs with real merge outcomes measured by actually merging side_b into side_a. A case is predicted conflict when probability >= threshold. Expected counts pin the current predictor, false positives and misses included, so a regression (or an improvement) fails the test until the pin is updated deliberately.",
+  "expected_counts": {
+    "true_positives": 2,
+    "false_positives": 2,
+    "false_negatives": 2,
+    "true_negatives": 2
+  },
+  "cases": [
+    {
+      "name": "same_line_same_function",
+      "base": {
+        "app.py": "def foo():\n    return 1\n\ndef bar():\n    return 2\n"
+      },
+      "side_a": {
+        "app.py": "def foo():\n    return 10\n\ndef bar():\n    return 2\n"
+      },
+      "side_b": {
+        "app.py": "def foo():\n    return 99\n\ndef bar():\n    return 2\n"
+      }
+    },
+    {
+      "name": "different_functions",
+      "base": {
+        "app.py": "def foo():\n    return 1\n\ndef bar():\n    return 2\n"
+      },
+      "side_a": {
+        "app.py": "def foo():\n    return 10\n\ndef bar():\n    return 2\n"
+      },
+      "side_b": {
+        "app.py": "def foo():\n    return 1\n\ndef bar():\n    return 20\n"
+      }
+    },
+    {
+      "name": "same_function_far_apart",
+      "base": {
+        "app.py": "def foo():\n    a = 1\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    return a\n"
+      },
+      "side_a": {
+        "app.py": "def foo():\n    a = 10\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    return a\n"
+      },
+      "side_b": {
+        "app.py": "def foo():\n    a = 1\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    x = 0\n    return a + 1\n"
+      }
+    },
+    {
+      "name": "delete_vs_edit",
+      "base": {
+        "app.py": "def foo():\n    return 1\n"
+      },
+      "side_a": {},
+      "side_b": {
+        "app.py": "def foo():\n    return 2\n"
+      }
+    },
+    {
+      "name": "add_add_same_file",
+      "base": {},
+      "side_a": {
+        "new.py": "def f():\n    return 1\n"
+      },
+      "side_b": {
+        "new.py": "def f():\n    return 2\n"
+      }
+    },
+    {
+      "name": "disjoint_files",
+      "base": {
+        "a.py": "x = 1\n",
+        "b.py": "y = 1\n"
+      },
+      "side_a": {
+        "a.py": "x = 10\n",
+        "b.py": "y = 1\n"
+      },
+      "side_b": {
+        "a.py": "x = 1\n",
+        "b.py": "y = 20\n"
+      }
+    },
+    {
+      "name": "same_line_text",
+      "base": {
+        "notes.txt": "line1\nline2\n"
+      },
+      "side_a": {
+        "notes.txt": "line1\nline2 a\n"
+      },
+      "side_b": {
+        "notes.txt": "line1\nline2 b\n"
+      }
+    },
+    {
+      "name": "identical_change",
+      "base": {
+        "app.py": "def foo():\n    return 1\n"
+      },
+      "side_a": {
+        "app.py": "def foo():\n    return 10\n"
+      },
+      "side_b": {
+        "app.py": "def foo():\n    return 10\n"
+      }
+    }
+  ]
+}
