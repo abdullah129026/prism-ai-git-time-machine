@@ -162,9 +162,10 @@ def test_untracked_extension_falls_back_to_shared_lines(tmp_path: Path):
     assert result.overlapping_files[0].shared_lines > 0
 
 
-def test_deleted_on_one_side_is_not_a_conflict(tmp_path: Path):
-    """File deleted on one side and edited on the other: git merges that
-    fine, so the predictor must return a prediction, not raise."""
+def test_deleted_vs_edited_is_a_modify_delete_conflict(tmp_path: Path):
+    """File deleted on one side and edited on the other is a real
+    modify/delete conflict (proven by the v2 item 5 harness merging
+    the pair); the predictor must score it, not skip it."""
     repo = tmp_path / "del"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
@@ -180,8 +181,9 @@ def test_deleted_on_one_side_is_not_a_conflict(tmp_path: Path):
     (repo / "app.py").write_text("def foo():\n    return 2\n")
     _git(repo, "commit", "-am", "edit app.py")
     result = conflict.predict_conflict(repo, "del", "edit")
-    assert result.probability == 0.0
-    assert result.overlapping_symbols == []
+    assert result.probability > 0.5
+    assert [f.path for f in result.overlapping_files] == ["app.py"]
+    assert "modify/delete" in result.explanation
 
 
 def test_changed_lines_respects_cap(tmp_path: Path):
@@ -204,3 +206,15 @@ def test_changed_lines_respects_cap(tmp_path: Path):
                                    cap=5)
     assert len(lines) == 5
     assert lines == {1, 2, 3, 4, 5}
+
+
+def test_identical_change_on_both_sides_is_clean(branched_repo: Path):
+    """Both branches making the byte-identical edit merges clean, so
+    symbol overlap alone must not flag it (v2 item 5 false positive)."""
+    _git(branched_repo, "checkout", "-b", "side-a-copy", "main")
+    body = (branched_repo / "app.py").read_text().replace("return 1", "return 10")
+    (branched_repo / "app.py").write_text(body)
+    _git(branched_repo, "commit", "-am", "same edit as side-a")
+    result = conflict.predict_conflict(branched_repo, "side-a", "side-a-copy")
+    assert result.probability == 0.0
+    assert result.overlapping_files == []

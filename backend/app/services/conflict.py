@@ -294,8 +294,16 @@ def predict_conflict(repo_path: str | Path, base: str, head: str) -> ConflictPre
     weight = 0.0
     for path in common:
         base_blob, head_blob = _blob(repo, base_sha, path), _blob(repo, head_sha, path)
+        if base_blob == head_blob:
+            continue  # both sides made the identical change — git merges clean
         if base_blob is None or head_blob is None:
-            continue  # added on one side, deleted on the other — git merges that fine
+            # The file is in `common`, so both sides changed it against
+            # the merge-base: one side deleted a file the other edited.
+            # That is a modify/delete conflict, not a clean merge (the
+            # v2 item 5 harness measured it against a real merge).
+            weight += 2.0
+            overlaps.append(FileOverlap(path=path, symbols=[], shared_lines=0))
+            continue
         base_syms = touched_symbols(
             extract_symbols(base_blob, path),
             changed_lines(repo, merge_base, base_sha, path))
@@ -324,6 +332,11 @@ def predict_conflict(repo_path: str | Path, base: str, head: str) -> ConflictPre
         explanation = (
             f"{len(common)} file(s) touched by both branches, but different "
             f"symbols — conflict risk is low.")
+    elif not flat:
+        files = ", ".join(f"`{f.path}`" for f in overlaps[:5])
+        explanation = (
+            f"One branch deletes {files} while the other edits it — "
+            f"expect a modify/delete conflict.")
     else:
         names = ", ".join(f"`{s}`" for s in flat[:5])
         more = f" (+{len(flat) - 5} more)" if len(flat) > 5 else ""

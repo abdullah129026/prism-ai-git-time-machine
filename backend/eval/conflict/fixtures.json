@@ -3,10 +3,10 @@
   "threshold": 0.5,
   "note": "Fixture branch pairs with real merge outcomes measured by actually merging side_b into side_a. A case is predicted conflict when probability >= threshold. Expected counts pin the current predictor, false positives and misses included, so a regression (or an improvement) fails the test until the pin is updated deliberately.",
   "expected_counts": {
-    "true_positives": 2,
-    "false_positives": 2,
-    "false_negatives": 2,
-    "true_negatives": 2
+    "true_positives": 3,
+    "false_positives": 1,
+    "false_negatives": 1,
+    "true_negatives": 3
   },
   "cases": [
     {
