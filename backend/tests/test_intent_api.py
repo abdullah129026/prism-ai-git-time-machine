@@ -103,7 +103,7 @@ def test_intent_generates_and_caches_when_missing():
                return_value="diff") as diff, \
             patch("app.routers.analyze.intent_service.generate_intent",
                   return_value=intent) as gen:
-        resp = client.get(f"/repos/{rid}/intent/{sha}")
+        resp = client.post(f"/repos/{rid}/intent/{sha}")
         assert resp.status_code == 200
         body = resp.json()
         assert body["cached"] is False
@@ -123,7 +123,7 @@ def test_intent_diff_failure_returns_404():
     _seed(rid, [sha])
     with patch("app.routers.analyze.git_parser.diff_for_commit",
                side_effect=ValueError(f"unknown commit: {sha}")):
-        resp = client.get(f"/repos/{rid}/intent/{sha}")
+        resp = client.post(f"/repos/{rid}/intent/{sha}")
     assert resp.status_code == 404
     assert "unknown commit" in resp.json()["detail"]
 
@@ -136,7 +136,7 @@ def test_intent_unavailable_degrades_to_200():
                return_value="diff"), \
             patch("app.routers.analyze.intent_service.generate_intent",
                   side_effect=IntentUnavailableError("no key")):
-        resp = client.get(f"/repos/{rid}/intent/{sha}")
+        resp = client.post(f"/repos/{rid}/intent/{sha}")
     assert resp.status_code == 200
     body = resp.json()
     assert body["cached"] is False
@@ -172,3 +172,42 @@ def test_warm_intent_cache_stops_when_engine_unavailable(repo_id: str):  # noqa:
         _warm_intent_cache(repo_id, 20)
     # the failure is swallowed — the warm-up just stops, never raises
     assert gen.call_count == 1
+
+
+def test_intent_get_is_read_only_on_cache_miss():
+    """GET never generates (2026-12-13 directive): miss returns
+    intent=None and the LLM is not called, so cross-site embeds
+    cannot trigger paid generation."""
+    rid = _unique_rid("intent-get-ro-repo")
+    sha = "f" * 40
+    _seed(rid, [sha])
+    with patch("app.routers.analyze.intent_service.generate_intent") as gen, \
+            patch("app.routers.analyze.intent_service.is_configured",
+                  return_value=True):
+        resp = client.get(f"/repos/{rid}/intent/{sha}")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] is None
+    assert body["cached"] is False
+    assert body["intent_available"] is True
+    gen.assert_not_called()
+
+
+def test_analyze_limit_above_budget_rejected(repo_id: str):  # noqa: F811
+    """Per-request LLM budget: limit over 20 is a 422, not 200 calls."""
+    with patch("app.services.intent.is_configured", return_value=True):
+        resp = client.post(f"/repos/{repo_id}/intent/analyze",
+                           json={"limit": 200})
+    assert resp.status_code == 422
+
+
+def test_warm_intent_cache_respects_per_request_budget():
+    """Even called directly with limit=200, warm generates at most
+    MAX_INTENT_CALLS_PER_REQUEST paid calls."""
+    from app.routers.analyze import MAX_INTENT_CALLS_PER_REQUEST
+
+    rid = _unique_rid("intent-budget-repo")
+    _seed(rid, [f"{i:040x}" for i in range(50)])
+    with patch("app.routers.analyze._generate_and_cache") as gen:
+        _warm_intent_cache(rid, 200)
+    assert gen.call_count == MAX_INTENT_CALLS_PER_REQUEST

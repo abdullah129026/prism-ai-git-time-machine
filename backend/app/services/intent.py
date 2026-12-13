@@ -10,10 +10,17 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from dataclasses import asdict, dataclass
 
 log = logging.getLogger(__name__)
+
+#: Concurrency cap on downstream LLM calls (his call 2026-12-13): no
+#: matter how many requests/warm jobs pile up, at most this many paid
+#: provider calls are in flight at once; the rest wait on the semaphore.
+MAX_CONCURRENT_LLM_CALLS = 4
+_llm_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_LLM_CALLS)
 
 #: Groq model used for intent analysis.
 #: (llama-3.3-70b-versatile was retired by Groq on 2026-08-16;
@@ -251,6 +258,12 @@ def _gemini_complete(messages: list[dict]) -> str:
 
 
 def generate_intent(sha: str, message: str, diff: str) -> CommitIntent:
+    """Generate intent under the global LLM concurrency cap."""
+    with _llm_semaphore:
+        return _generate_intent(sha, message, diff)
+
+
+def _generate_intent(sha: str, message: str, diff: str) -> CommitIntent:
     """Generate intent for one commit with the configured provider.
 
     Bedrock is used when PRISM_BEDROCK_API_KEY is set, else Gemini when

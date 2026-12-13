@@ -162,64 +162,17 @@ def _generate_and_cache(repo_id: str, sha: str, message: str) -> CommitIntent:
     return intent
 
 
-@router.get("/{repo_id}/intent/{sha}", response_model=IntentResponse)
-def commit_intent(repo_id: str, sha: str) -> IntentResponse:
-    """Why / what bug / what risk for one commit.
-
-    Served from cache when available, otherwise generated on demand with
-    the configured LLM provider and cached. Returns 503 when the intent
-    engine has no API key.
-    """
-    snapshot = store.get_repo(repo_id)
-    if snapshot is None:
-        raise HTTPException(
-            status_code=404, detail="unknown repo_id — ingest a repo first")
-    try:
-        commit = _find_commit(snapshot, sha)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if commit is None:
-        raise HTTPException(
-            status_code=404, detail=f"unknown commit: {sha}")
-
-    cached = store.get_intent(repo_id, commit.sha)
-    if cached is not None:
-        return IntentResponse(
-            repo_id=repo_id, cached=True,
-            commit=_commit_summary(commit), intent=cached)
-
-    try:
-        intent = _generate_and_cache(repo_id, commit.sha, commit.message)
-    except IntentUnavailableError:
-        return IntentResponse(
-            repo_id=repo_id, cached=False,
-            commit=_commit_summary(commit), intent=None,
-            intent_available=False)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return IntentResponse(
-        repo_id=repo_id, cached=False,
-        commit=_commit_summary(commit), intent=intent)
+#: Per-request LLM budget (his call 2026-12-13): one analyze request
+#: may trigger at most this many paid generations, however large a
+#: limit a caller asks for. Was 200 behind one rate-limit token.
+MAX_INTENT_CALLS_PER_REQUEST = 20
 
 
 class AnalyzeIntentRequest(BaseModel):
-    limit: int = Field(default=20, ge=1, le=200)
+    limit: int = Field(default=20, ge=1, le=MAX_INTENT_CALLS_PER_REQUEST)
 
 
-def _warm_intent_cache(repo_id: str, limit: int) -> None:
-    """Background task: analyze the N most recent uncached commits."""
-    snapshot = store.get_repo(repo_id)
-    if snapshot is None:
-        return
-    for commit in snapshot["commits"][:limit]:
-        if store.get_intent(repo_id, commit.sha) is not None:
-            continue
-        try:
-            _generate_and_cache(repo_id, commit.sha, commit.message)
-        except (IntentUnavailableError, ValueError):
-            break  # key missing or repo gone — no point continuing
-
-
+# Defined before intent/{sha} so "analyze" is never captured as a sha.
 @router.post("/{repo_id}/intent/analyze")
 def analyze_intent(repo_id: str, body: AnalyzeIntentRequest,
                    background: BackgroundTasks) -> dict:
@@ -235,6 +188,95 @@ def analyze_intent(repo_id: str, body: AnalyzeIntentRequest,
                    "or PRISM_GEMINI_API_KEY")
     background.add_task(_warm_intent_cache, repo_id, body.limit)
     return {"started": True, "repo_id": repo_id, "limit": body.limit}
+
+
+def _resolve_commit(repo_id: str, sha: str):
+    snapshot = store.get_repo(repo_id)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=404, detail="unknown repo_id — ingest a repo first")
+    try:
+        commit = _find_commit(snapshot, sha)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if commit is None:
+        raise HTTPException(
+            status_code=404, detail=f"unknown commit: {sha}")
+    return commit
+
+
+@router.get("/{repo_id}/intent/{sha}", response_model=IntentResponse)
+def commit_intent(repo_id: str, sha: str) -> IntentResponse:
+    """Why / what bug / what risk for one commit, cache only.
+
+    GET is strictly read-only (his call 2026-12-13): a cache miss
+    returns intent=None and never triggers a paid generation, so a
+    cross-site <img> embed cannot spend from visitors' browsers.
+    Generation is the POST below; intent_available tells the client
+    whether POSTing is worth it.
+    """
+    commit = _resolve_commit(repo_id, sha)
+    cached = store.get_intent(repo_id, commit.sha)
+    return IntentResponse(
+        repo_id=repo_id, cached=cached is not None,
+        commit=_commit_summary(commit), intent=cached,
+        intent_available=cached is not None
+        or intent_service.is_configured())
+
+
+@router.post("/{repo_id}/intent/{sha}", response_model=IntentResponse)
+def generate_commit_intent(repo_id: str, sha: str) -> IntentResponse:
+    """Generate (or return cached) intent for one commit.
+
+    The state-changing half of the intent pair: POST only, and the
+    cross-site POST guard refuses browser requests whose Origin is
+    not an allowed CORS origin.
+    """
+    commit = _resolve_commit(repo_id, sha)
+    cached = store.get_intent(repo_id, commit.sha)
+    if cached is not None:
+        return IntentResponse(
+            repo_id=repo_id, cached=True,
+            commit=_commit_summary(commit), intent=cached)
+    try:
+        intent = _generate_and_cache(repo_id, commit.sha, commit.message)
+    except IntentUnavailableError:
+        return IntentResponse(
+            repo_id=repo_id, cached=False,
+            commit=_commit_summary(commit), intent=None,
+            intent_available=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return IntentResponse(
+        repo_id=repo_id, cached=False,
+        commit=_commit_summary(commit), intent=intent)
+
+
+
+
+def _warm_intent_cache(repo_id: str, limit: int) -> None:
+    """Background task: analyze the N most recent uncached commits.
+
+    Sequential by design (no recursion, no fan-out threads), and the
+    per-request budget caps paid calls even if limit is larger.
+    """
+    snapshot = store.get_repo(repo_id)
+    if snapshot is None:
+        return
+    budget = min(limit, MAX_INTENT_CALLS_PER_REQUEST)
+    generated = 0
+    for commit in snapshot["commits"][:limit]:
+        if generated >= budget:
+            break
+        if store.get_intent(repo_id, commit.sha) is not None:
+            continue
+        try:
+            _generate_and_cache(repo_id, commit.sha, commit.message)
+            generated += 1
+        except (IntentUnavailableError, ValueError):
+            break  # key missing or repo gone — no point continuing
+
+
 
 
 class ConflictFileOverlap(BaseModel):

@@ -159,14 +159,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
-/** Why / what bug / what risk for one commit. Cached server-side. */
-export function fetchCommitIntent(
+/** Why / what bug / what risk for one commit. Cached server-side.
+ * GET is read-only on the backend; on a cache miss generation is a
+ * POST, so a cross-site embed can never trigger paid analysis. */
+export async function fetchCommitIntent(
   repoId: string,
   sha: string,
 ): Promise<IntentResponse> {
-  return request<IntentResponse>(
-    `/repos/${encodeURIComponent(repoId)}/intent/${encodeURIComponent(sha)}`,
-  );
+  const path =
+    `/repos/${encodeURIComponent(repoId)}/intent/${encodeURIComponent(sha)}`;
+  const cached = await request<IntentResponse>(path);
+  if (cached.intent || !cached.intent_available) return cached;
+  return request<IntentResponse>(path, { method: "POST" });
 }
 
 /** Warm the intent cache for the N most recent commits (background). */

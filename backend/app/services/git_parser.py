@@ -132,7 +132,18 @@ def clone_repo(url: str, dest: Path, timeout: int = 300,
     if dest.exists():
         raise FileExistsError(f"destination already exists: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    clone_kwargs: dict = {"kill_after_timeout": timeout}
+    # Redirects are never followed (his call 2026-12-13): the SSRF guard
+    # validates the initial URL only, so a 302 to a loopback/link-local
+    # target must fail the clone instead of being dialed. Trade-off:
+    # renamed-repo URLs that redirect no longer ingest; use the new URL.
+    # -c also persists into the clone's config, covering later fetches.
+    clone_kwargs: dict = {
+        "kill_after_timeout": timeout,
+        "multi_options": ["-c", "http.followRedirects=false"],
+        # GitPython flags -c as unsafe in general; this one is our own
+        # constant, never caller input.
+        "allow_unsafe_options": True,
+    }
     if depth is not None:
         clone_kwargs["depth"] = max(1, depth)
         # --depth implies --single-branch, which would leave every branch
@@ -174,6 +185,9 @@ def fetch_new_commits(repo_path: Path, old_head_sha: str,
     except (InvalidGitRepositoryError, NoSuchPathError) as exc:
         raise ValueError(f"not a git repository: {repo_path}") from exc
     try:
+        # Persist the redirect ban for clones made before it existed.
+        with repo.config_writer() as cfg:
+            cfg.set_value("http", "followRedirects", "false")
         repo.git.fetch("origin", kill_after_timeout=timeout)
     except GitCommandError as exc:
         raise RuntimeError(

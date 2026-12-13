@@ -373,3 +373,14 @@ def test_clone_repo_wraps_clone_failure(tmp_path: Path, sample_repo: Path):
                       side_effect=GitCommandError("clone", 128,
                                                   stderr="fatal: nope")), pytest.raises(RuntimeError, match="clone failed"):
         git_parser.clone_repo(str(sample_repo), dest)
+
+
+def test_clone_disables_http_redirects(tmp_path: Path, sample_repo: Path):
+    """SSRF redirect ban (2026-12-13): clone passes
+    http.followRedirects=false so a 302 to an internal target fails
+    instead of being dialed; -c persists it for later fetches."""
+    dest = tmp_path / "noredirect"
+    with patch.object(git_parser.Repo, "clone_from") as mock_clone:
+        git_parser.clone_repo(str(sample_repo), dest)
+    _, kwargs = mock_clone.call_args
+    assert kwargs["multi_options"] == ["-c", "http.followRedirects=false"]
