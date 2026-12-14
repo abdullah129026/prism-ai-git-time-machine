@@ -304,19 +304,38 @@ def predict_conflict(repo_path: str | Path, base: str, head: str) -> ConflictPre
             weight += 2.0
             overlaps.append(FileOverlap(path=path, symbols=[], shared_lines=0))
             continue
+        base_lines = changed_lines(repo, merge_base, base_sha, path)
+        head_lines = changed_lines(repo, merge_base, head_sha, path)
         base_syms = touched_symbols(
-            extract_symbols(base_blob, path),
-            changed_lines(repo, merge_base, base_sha, path))
+            extract_symbols(base_blob, path), base_lines)
         head_syms = touched_symbols(
-            extract_symbols(head_blob, path),
-            changed_lines(repo, merge_base, head_sha, path))
+            extract_symbols(head_blob, path), head_lines)
         sym_overlap = sorted(base_syms & head_syms)
-        shared = changed_lines(repo, merge_base, base_sha, path) & changed_lines(
-            repo, merge_base, head_sha, path)
-        # Symbol overlap carries the signal; raw shared lines catch
-        # languages without a grammar and edits outside any symbol.
+        # A line both sides changed to different content is the
+        # strongest signal there is, grammar or not (the item 5
+        # harness measured a same-line text edit scoring 0.091).
+        # A shared line number with identical content on both sides
+        # merges clean, so it does not count.
+        base_text = base_blob.decode("utf-8", errors="replace").splitlines()
+        head_text = head_blob.decode("utf-8", errors="replace").splitlines()
+        shared = {
+            n for n in base_lines & head_lines
+            if (base_text[n - 1] if n <= len(base_text) else None)
+            != (head_text[n - 1] if n <= len(head_text) else None)
+        }
+        # Symbol overlap carries the signal, but git merges edits
+        # inside one symbol cleanly when they are far apart (the
+        # harness's same-function-far-apart false positive), so
+        # discount it when no changed lines are anywhere near.
         sym_union = base_syms | head_syms
-        weight += len(sym_overlap) / max(1, len(sym_union))
+        sym_weight = len(sym_overlap) / max(1, len(sym_union))
+        if sym_overlap and base_lines and head_lines and not shared:
+            nearest = min(abs(a - b) for a in base_lines for b in head_lines)
+            if nearest > 6:
+                sym_weight *= 0.25
+        weight += sym_weight
+        if shared:
+            weight += 1.0
         weight += min(1.0, len(shared) / 10)
         if sym_overlap or shared:
             overlaps.append(FileOverlap(
@@ -332,11 +351,23 @@ def predict_conflict(repo_path: str | Path, base: str, head: str) -> ConflictPre
         explanation = (
             f"{len(common)} file(s) touched by both branches, but different "
             f"symbols — conflict risk is low.")
+    elif not flat and any(f.shared_lines for f in overlaps):
+        files = ", ".join(
+            f"`{f.path}`" for f in overlaps if f.shared_lines)
+        explanation = (
+            f"Both branches edit the same lines in {files} — "
+            f"expect a merge conflict there.")
     elif not flat:
         files = ", ".join(f"`{f.path}`" for f in overlaps[:5])
         explanation = (
             f"One branch deletes {files} while the other edits it — "
             f"expect a modify/delete conflict.")
+    elif probability < 0.5:
+        names = ", ".join(f"`{s}`" for s in flat[:5])
+        more = f" (+{len(flat) - 5} more)" if len(flat) > 5 else ""
+        explanation = (
+            f"Both branches edit {names}{more}, but far apart — "
+            f"conflict risk is low.")
     else:
         names = ", ".join(f"`{s}`" for s in flat[:5])
         more = f" (+{len(flat) - 5} more)" if len(flat) > 5 else ""
