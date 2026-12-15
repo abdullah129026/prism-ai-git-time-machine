@@ -1,9 +1,11 @@
 """LLM intent engine: why was this changed? what bug? what risk?
 
-Uses Amazon Bedrock (mantle endpoint) when PRISM_BEDROCK_API_KEY is set,
-else Gemini when PRISM_GEMINI_API_KEY is set, else Groq
-(openai/gpt-oss-120b), with structured JSON output. Results are cached per
-repo+sha (memory + disk) so a commit is only ever analyzed once.
+Bedrock, Gemini and Groq sit behind one provider interface (v2 item 6):
+the primary is PRISM_INTENT_PROVIDER when set, else the first configured
+of Bedrock, Gemini, Groq. The primary gets one bounded retry, then the
+next configured provider is tried once as fallback. Switching providers
+is a config change only. Results are cached per repo+sha (memory + disk)
+so a commit is only ever analyzed once.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 log = logging.getLogger(__name__)
@@ -38,8 +41,12 @@ UNTRUSTED_TAG = "untrusted-commit-data"
 #: Max diff characters fed to the model — keeps prompts bounded and cheap.
 MAX_PROMPT_DIFF_CHARS = 12_000
 
-#: Transient Groq failures are retried this many times.
+#: The primary provider is tried this many times (one bounded retry)
+#: before the fallback provider gets its single attempt.
 MAX_ATTEMPTS = 2
+
+#: Per-call provider timeout, seconds, applied to every provider.
+PROVIDER_TIMEOUT_SECONDS = 60
 
 INTENT_SYSTEM_PROMPT = """\
 You are a senior staff engineer reading a git commit.
@@ -71,6 +78,7 @@ class CommitIntent:
     risk: str
     confidence: float
     model: str = INTENT_MODEL
+    provider: str = ""
     generated_at: str = ""
     cache_version: int = INTENT_CACHE_VERSION
 
@@ -86,6 +94,7 @@ class CommitIntent:
             risk=data["risk"],
             confidence=float(data.get("confidence", 0.0)),
             model=data.get("model", INTENT_MODEL),
+            provider=data.get("provider", ""),
             generated_at=data.get("generated_at", ""),
             # entries cached before versioning have no version — treat as 0
             # so the reader drops them as stale.
@@ -97,20 +106,59 @@ class IntentUnavailableError(RuntimeError):
     """Raised when intent analysis cannot run (no API key, API failure)."""
 
 
-def _provider() -> tuple[str, str]:
-    """Return (provider, model) for this run.
+@dataclass(frozen=True)
+class IntentProvider:
+    """One intent provider behind the common interface.
 
-    Bedrock wins when PRISM_BEDROCK_API_KEY is set, then Gemini when
-    PRISM_GEMINI_API_KEY is set, otherwise Groq.
+    complete() takes the chat messages and returns the raw content
+    string, raising on any provider-side failure.
+    """
+
+    name: str
+    model: str
+    complete: Callable[[list[dict]], str]
+
+
+def _providers() -> list[IntentProvider]:
+    """Configured providers in try order: primary first, fallback next.
+
+    Primary is PRISM_INTENT_PROVIDER when set (config-only switch),
+    else the first configured of Bedrock, Gemini, Groq. Remaining
+    configured providers follow in that priority order as fallbacks.
+    With no key at all, Groq alone is returned so its call raises the
+    clear missing-key error.
     """
     from app.config import get_settings
 
     settings = get_settings()
-    if settings.bedrock_api_key:
-        return "bedrock", settings.bedrock_model
-    if settings.gemini_api_key:
-        return "gemini", settings.gemini_model
-    return "groq", INTENT_MODEL
+    catalog = [
+        ("bedrock", settings.bedrock_model, bool(settings.bedrock_api_key),
+         _bedrock_complete),
+        ("gemini", settings.gemini_model, bool(settings.gemini_api_key),
+         _gemini_complete),
+        ("groq", INTENT_MODEL, bool(settings.groq_api_key), _groq_complete),
+    ]
+    forced = (getattr(settings, "intent_provider", "") or "").strip().lower()
+    if forced:
+        names = [name for name, *_ in catalog]
+        if forced not in names:
+            raise IntentUnavailableError(
+                f"PRISM_INTENT_PROVIDER={forced!r} is not one of {names}")
+        catalog.sort(key=lambda entry: entry[0] != forced)
+        if not catalog[0][2]:
+            raise IntentUnavailableError(
+                f"PRISM_INTENT_PROVIDER={forced} but its API key is not set")
+    configured = [IntentProvider(name, model, complete)
+                  for name, model, has_key, complete in catalog if has_key]
+    if configured:
+        return configured
+    return [IntentProvider("groq", INTENT_MODEL, _groq_complete)]
+
+
+def _provider() -> tuple[str, str]:
+    """Return (provider, model) of the primary provider for this run."""
+    primary = _providers()[0]
+    return primary.name, primary.model
 
 
 def is_configured() -> bool:
@@ -181,7 +229,7 @@ def _client():
     if not api_key:
         raise IntentUnavailableError(
             "Groq API key not configured — set PRISM_GROQ_API_KEY")
-    return Groq(api_key=api_key)
+    return Groq(api_key=api_key, timeout=PROVIDER_TIMEOUT_SECONDS)
 
 
 def _groq_complete(messages: list[dict]) -> str:
@@ -223,7 +271,7 @@ def _bedrock_complete(messages: list[dict]) -> str:
             "max_tokens": 600,
             "response_format": {"type": "json_object"},
         },
-        timeout=60,
+        timeout=PROVIDER_TIMEOUT_SECONDS,
     )
     response.raise_for_status()
     return response.json()["choices"][0]["message"]["content"] or ""
@@ -241,7 +289,10 @@ def _gemini_complete(messages: list[dict]) -> str:
     from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=settings.gemini_api_key)
+    client = genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options=types.HttpOptions(
+            timeout=PROVIDER_TIMEOUT_SECONDS * 1000))
     system = next(m["content"] for m in messages if m["role"] == "system")
     user = next(m["content"] for m in messages if m["role"] == "user")
     response = client.models.generate_content(
@@ -264,36 +315,46 @@ def generate_intent(sha: str, message: str, diff: str) -> CommitIntent:
 
 
 def _generate_intent(sha: str, message: str, diff: str) -> CommitIntent:
-    """Generate intent for one commit with the configured provider.
+    """Generate intent for one commit through the provider interface.
 
-    Bedrock is used when PRISM_BEDROCK_API_KEY is set, else Gemini when
-    PRISM_GEMINI_API_KEY is set, otherwise Groq.
-    Raises IntentUnavailableError when no key is configured or the API
-    fails after retries.
+    The primary provider gets MAX_ATTEMPTS tries; if it still errors
+    (including a non-JSON reply), the next configured provider gets one
+    fallback attempt. The winning provider and model are recorded on
+    the intent. Raises IntentUnavailableError when every attempt fails.
     """
-    provider, model = _provider()
+    # Primary plus at most one fallback: total calls stay bounded
+    # at MAX_ATTEMPTS + 1 however many keys are configured.
+    providers = _providers()[:2]
     messages = build_prompt(message, diff)
 
     last_error: Exception | None = None
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        try:
-            if provider == "bedrock":
-                content = _bedrock_complete(messages)
-            elif provider == "gemini":
-                content = _gemini_complete(messages)
-            else:
-                content = _groq_complete(messages)
-            intent = _parse_intent_response(content, sha)
-            intent.model = model
-            intent.generated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                                time.gmtime())
-            return intent
-        except IntentUnavailableError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — wrapped below
-            last_error = exc
-            log.warning("intent attempt %d/%d for %s failed: %s",
-                        attempt, MAX_ATTEMPTS, sha, exc)
+    for index, provider in enumerate(providers):
+        attempts = MAX_ATTEMPTS if index == 0 else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                content = provider.complete(messages)
+                intent = _parse_intent_response(content, sha)
+                intent.provider = provider.name
+                intent.model = provider.model
+                intent.generated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                    time.gmtime())
+                return intent
+            except IntentUnavailableError as exc:
+                # A missing key is a config error, not a provider
+                # failure: no retry or fallback can fix it. Parse
+                # failures fall through to retry/fallback.
+                if "API key" in str(exc):
+                    raise
+                last_error = exc
+                log.warning("intent attempt %d/%d via %s for %s failed: %s",
+                            attempt, attempts, provider.name, sha, exc)
+            except Exception as exc:  # noqa: BLE001 — wrapped below
+                last_error = exc
+                log.warning("intent attempt %d/%d via %s for %s failed: %s",
+                            attempt, attempts, provider.name, sha, exc)
+        if index + 1 < len(providers):
+            log.warning("intent primary %s failed for %s; falling back to %s",
+                        provider.name, sha, providers[index + 1].name)
 
     raise IntentUnavailableError(
-        f"{provider} request failed after {MAX_ATTEMPTS} attempts: {last_error}")
+        f"intent providers failed for {sha}: {last_error}")

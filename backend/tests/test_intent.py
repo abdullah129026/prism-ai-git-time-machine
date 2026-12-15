@@ -88,12 +88,14 @@ def test_generate_intent_without_api_key_raises():
 
 def _settings_with(groq="", gemini="", gemini_model="gemini-2.0-flash",
                    bedrock="", bedrock_model="qwen.qwen3-32b",
-                   bedrock_base_url="https://bedrock-mantle.us-east-1.api.aws/v1"):
+                   bedrock_base_url="https://bedrock-mantle.us-east-1.api.aws/v1",
+                   intent_provider=""):
     return SimpleNamespace(groq_api_key=groq, gemini_api_key=gemini,
                            gemini_model=gemini_model,
                            bedrock_api_key=bedrock,
                            bedrock_model=bedrock_model,
-                           bedrock_base_url=bedrock_base_url)
+                           bedrock_base_url=bedrock_base_url,
+                           intent_provider=intent_provider)
 
 
 def test_gemini_provider_used_when_key_set():
@@ -166,6 +168,7 @@ def _recording_post(payload: dict, captured: dict):
         captured["url"] = url
         captured["headers"] = headers
         captured["json"] = json
+        captured["timeout"] = timeout
         return _fake_bedrock_response(payload)
 
     return post
@@ -274,6 +277,7 @@ def _fake_genai_modules(captured: dict, text: str | None):
 
     fake_types = types.ModuleType("google.genai.types")
     fake_types.GenerateContentConfig = _FakeConfig
+    fake_types.HttpOptions = lambda **kwargs: kwargs
 
     class _FakeModels:
         def generate_content(self, **kwargs):
@@ -281,8 +285,9 @@ def _fake_genai_modules(captured: dict, text: str | None):
             return SimpleNamespace(text=text)
 
     class _FakeClient:
-        def __init__(self, api_key=None):
+        def __init__(self, api_key=None, http_options=None):
             captured["api_key"] = api_key
+            captured["http_options"] = http_options
             self.models = _FakeModels()
 
     fake_genai = types.ModuleType("google.genai")
@@ -303,7 +308,8 @@ def test_client_returns_groq_client_with_configured_key():
     sentinel = object()
     with patch("app.config.get_settings", return_value=settings), patch("groq.Groq", return_value=sentinel) as groq_cls:
         assert intent_module._client() is sentinel
-    groq_cls.assert_called_once_with(api_key="qkey")
+    groq_cls.assert_called_once_with(
+        api_key="qkey", timeout=intent_module.PROVIDER_TIMEOUT_SECONDS)
 
 
 def test_gemini_without_key_raises():
@@ -476,3 +482,90 @@ def test_generate_intent_falls_back_on_garbage_confidence():
                       return_value=_fake_client(payload)):
         result = generate_intent("abc123", "msg", "diff")
     assert result.confidence == pytest.approx(0.5)
+
+
+def test_fallback_provider_used_when_primary_fails():
+    """v2 item 6 done criterion: a failing primary (after its one
+    bounded retry) falls back to the next configured provider, and
+    the winning provider and model are recorded on the intent."""
+    settings = _settings_with(groq="qkey", gemini="gkey", bedrock="bkey")
+    with patch("app.config.get_settings", return_value=settings), patch.object(
+            intent_module, "_bedrock_complete",
+            side_effect=RuntimeError("mantle 503")) as bedrock_comp, patch.object(
+            intent_module, "_gemini_complete",
+            return_value=json.dumps(INTENT_PAYLOAD)) as gemini_comp, patch.object(
+            intent_module, "_groq_complete") as groq_comp:
+        result = generate_intent("abc123", "msg", "diff")
+    assert bedrock_comp.call_count == intent_module.MAX_ATTEMPTS
+    assert gemini_comp.call_count == 1
+    assert not groq_comp.called  # one fallback only, calls stay bounded
+    assert result.provider == "gemini"
+    assert result.model == "gemini-2.0-flash"
+    assert result.why == INTENT_PAYLOAD["why"]
+
+
+def test_fallback_after_primary_returns_non_json():
+    settings = _settings_with(groq="qkey", gemini="gkey")
+    with patch("app.config.get_settings", return_value=settings), patch.object(
+            intent_module, "_gemini_complete",
+            return_value="not json") as gemini_comp, patch.object(
+            intent_module, "_groq_complete",
+            return_value=json.dumps(INTENT_PAYLOAD)) as groq_comp:
+        result = generate_intent("abc123", "msg", "diff")
+    assert gemini_comp.call_count == intent_module.MAX_ATTEMPTS
+    assert groq_comp.call_count == 1
+    assert result.provider == "groq"
+    assert result.model == intent_module.INTENT_MODEL
+
+
+def test_all_providers_failing_raises_unavailable():
+    settings = _settings_with(groq="qkey", gemini="gkey")
+    with patch("app.config.get_settings", return_value=settings), patch.object(
+            intent_module, "_gemini_complete",
+            side_effect=RuntimeError("gemini down")), patch.object(
+            intent_module, "_groq_complete",
+            side_effect=RuntimeError("groq down")), pytest.raises(
+            IntentUnavailableError, match="groq down"):
+        generate_intent("abc123", "msg", "diff")
+
+
+def test_intent_provider_config_switches_primary():
+    """Switching providers is a config change only: forcing groq makes
+    it primary even with bedrock and gemini keys set."""
+    settings = _settings_with(groq="qkey", gemini="gkey", bedrock="bkey",
+                              intent_provider="groq")
+    with patch("app.config.get_settings", return_value=settings), patch.object(
+            intent_module, "_groq_complete",
+            return_value=json.dumps(INTENT_PAYLOAD)) as groq_comp, patch.object(
+            intent_module, "_bedrock_complete") as bedrock_comp:
+        result = generate_intent("abc123", "msg", "diff")
+    assert groq_comp.called
+    assert not bedrock_comp.called
+    assert result.provider == "groq"
+
+
+def test_intent_provider_forced_without_key_raises():
+    settings = _settings_with(groq="qkey", intent_provider="gemini")
+    with patch("app.config.get_settings", return_value=settings), pytest.raises(
+            IntentUnavailableError, match="API key is not set"):
+        generate_intent("abc123", "msg", "diff")
+
+
+def test_intent_provider_unknown_name_raises():
+    settings = _settings_with(groq="qkey", intent_provider="openai")
+    with patch("app.config.get_settings", return_value=settings), pytest.raises(
+            IntentUnavailableError, match="PRISM_INTENT_PROVIDER"):
+        generate_intent("abc123", "msg", "diff")
+
+
+def test_provider_recorded_and_round_trips_through_cache_dict():
+    intent = CommitIntent(sha="s", why="w", bug_fixed=None, risk="r",
+                          confidence=0.5, provider="bedrock",
+                          model="qwen.qwen3-32b")
+    restored = CommitIntent.from_dict(intent.to_dict())
+    assert restored.provider == "bedrock"
+    assert restored.model == "qwen.qwen3-32b"
+    # Entries cached before the provider field existed still load.
+    legacy = intent.to_dict()
+    del legacy["provider"]
+    assert CommitIntent.from_dict(legacy).provider == ""

@@ -67,7 +67,11 @@ Or with Docker:
 docker compose up --build
 ```
 
-Set `PRISM_GROQ_API_KEY` for commit-intent analysis. `PRISM_DEMO_REPO`
+Set `PRISM_GROQ_API_KEY` for commit-intent analysis (or
+`PRISM_GEMINI_API_KEY` / `PRISM_BEDROCK_API_KEY`; when several are set the
+primary is picked in Bedrock, Gemini, Groq order, `PRISM_INTENT_PROVIDER`
+forces one, and the next configured provider is the fallback if the
+primary errors). `PRISM_DEMO_REPO`
 pre-loads a demo repository on startup. `PRISM_ALLOW_LOCAL_REPOS=true`
 re-enables `file://`/ssh/local repo URLs for self-hosting.
 

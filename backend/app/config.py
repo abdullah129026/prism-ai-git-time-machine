@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     )
 
     # Downstream services.
+    # Primary intent provider: "bedrock", "gemini" or "groq". Empty
+    # picks the first configured in that order; the next configured
+    # provider is the fallback when the primary errors.
+    intent_provider: str = ""
     groq_api_key: str = ""
     # Gemini (alternative LLM provider for the intent engine).
     gemini_api_key: str = ""
