@@ -74,6 +74,63 @@ def test_timeline_respects_limit(repo_id: str):
     tl = client.get(f"/repos/{repo_id}/timeline", params={"limit": 1}).json()
     assert len(tl["nodes"]) == 1
     assert tl["commit_count"] == 2  # total is still reported
+    assert tl["offset"] == 0
+    assert tl["limit"] == 1
+    assert tl["has_more"] is True
+    assert tl["next_offset"] == 1
+
+
+def test_timeline_default_page_metadata(repo_id: str):
+    # No params: the original single-payload behavior, now labelled.
+    tl = client.get(f"/repos/{repo_id}/timeline").json()
+    assert tl["offset"] == 0
+    assert tl["limit"] == 500
+    assert tl["has_more"] is False
+    assert tl["next_offset"] is None
+
+
+def test_timeline_pages_slice_the_history(repo_id: str):
+    page1 = client.get(
+        f"/repos/{repo_id}/timeline", params={"limit": 1, "offset": 0}
+    ).json()
+    page2 = client.get(
+        f"/repos/{repo_id}/timeline",
+        params={"limit": 1, "offset": page1["next_offset"]},
+    ).json()
+
+    assert [n["message"] for n in page1["nodes"]] == ["second commit"]
+    assert [n["message"] for n in page2["nodes"]] == ["initial commit"]
+    assert page2["offset"] == 1
+    assert page2["commit_count"] == 2
+    assert page2["has_more"] is False
+    assert page2["next_offset"] is None
+
+    # The parent edge crossing the page boundary is on page 1, so a
+    # client merging pages keeps the full graph.
+    assert page1["edges"] == [
+        {"source": page2["nodes"][0]["sha"], "target": page1["nodes"][0]["sha"]}
+    ]
+
+
+def test_timeline_offset_beyond_end_is_an_empty_page(repo_id: str):
+    tl = client.get(f"/repos/{repo_id}/timeline", params={"offset": 99}).json()
+    assert tl["nodes"] == []
+    assert tl["commit_count"] == 2
+    assert tl["has_more"] is False
+    assert tl["next_offset"] is None
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"offset": -1},
+        {"limit": 0},
+        {"limit": 2001},
+    ],
+)
+def test_timeline_rejects_out_of_bounds_page_params(repo_id: str, params: dict):
+    resp = client.get(f"/repos/{repo_id}/timeline", params=params)
+    assert resp.status_code == 422
 
 
 def test_timeline_unknown_repo_404():

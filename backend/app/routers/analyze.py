@@ -41,7 +41,11 @@ class FileChurn(BaseModel):
 class TimelineResponse(BaseModel):
     repo_id: str
     repo_url: str
-    commit_count: int
+    commit_count: int  # total commits in the history, across all pages
+    offset: int
+    limit: int
+    has_more: bool
+    next_offset: int | None  # pass as `offset` for the next page
     nodes: list[TimelineNode]
     edges: list[TimelineEdge]
     file_churn: list[FileChurn]
@@ -51,16 +55,27 @@ class TimelineResponse(BaseModel):
 def timeline(
     repo_id: str,
     limit: int = Query(default=500, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
 ) -> TimelineResponse:
     """3D-ready timeline JSON: commit nodes on a time axis, parent edges,
-    and per-file churn for the file "buildings" view."""
+    and per-file churn for the file "buildings" view.
+
+    Paginated newest-first: `offset`/`limit` slice the history, and
+    `has_more`/`next_offset` say whether (and where) another page
+    follows. Defaults keep the original single-payload behavior.
+    `file_churn` covers only the returned page, so a client loading
+    page by page sums it across pages."""
     snapshot = store.get_repo(repo_id)
     if snapshot is None:
         raise HTTPException(
             status_code=404, detail="unknown repo_id — ingest a repo first")
 
-    commits = snapshot["commits"][:limit]
-    known = {c.sha for c in commits}
+    total = len(snapshot["commits"])
+    commits = snapshot["commits"][offset:offset + limit]
+    # Parents anywhere in the history, not just this page: the edge
+    # crossing a page boundary must survive a client merging pages.
+    # Renderers already skip edges whose endpoint is not loaded yet.
+    known = {c.sha for c in snapshot["commits"]}
 
     nodes = [
         TimelineNode(
@@ -94,10 +109,16 @@ def timeline(
     top_files = sorted(
         churn.values(), key=lambda e: e.additions + e.deletions, reverse=True)[:50]
 
+    next_offset = offset + len(commits)
+    has_more = next_offset < total
     return TimelineResponse(
         repo_id=repo_id,
         repo_url=snapshot["repo_url"],
-        commit_count=len(snapshot["commits"]),
+        commit_count=total,
+        offset=offset,
+        limit=limit,
+        has_more=has_more,
+        next_offset=next_offset if has_more else None,
         nodes=nodes,
         edges=edges,
         file_churn=top_files,
