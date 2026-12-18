@@ -262,22 +262,92 @@ export interface FileChurn {
 export interface TimelineResponse {
   repo_id: string;
   repo_url: string;
+  /** Total commits in the history, across all pages. */
   commit_count: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+  /** Pass as `offset` for the next page; null on the last page. */
+  next_offset: number | null;
   nodes: TimelineNode[];
   edges: TimelineEdge[];
   file_churn: FileChurn[];
 }
 
 /** 3D-ready timeline JSON: commit nodes on a time axis, parent edges,
- *  and per-file churn for the file "buildings" view. */
-export function fetchTimeline(
+ *  and per-file churn for the file "buildings" view.
+ *
+ *  The endpoint paginates newest-first, so follow `next_offset` until
+ *  `has_more` is false and merge the pages: nodes and edges concat
+ *  (deduped, in case pages ever overlap), and `file_churn` — which the
+ *  backend scopes to each page — is summed per path across pages, then
+ *  re-ranked to the same top 50 a single page returns. Small histories
+ *  are one page and come back exactly as before. `limit` is the page
+ *  size, not a cap on the history. */
+export async function fetchTimeline(
   repoId: string,
   limit = 500,
 ): Promise<TimelineResponse> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  return request<TimelineResponse>(
-    `/repos/${encodeURIComponent(repoId)}/timeline?${params}`,
-  );
+  const nodes: TimelineNode[] = [];
+  const seenShas = new Set<string>();
+  const edges: TimelineEdge[] = [];
+  const seenEdges = new Set<string>();
+  const churn = new Map<string, FileChurn>();
+  let first: TimelineResponse | null = null;
+  let offset = 0;
+
+  for (;;) {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    const page = await request<TimelineResponse>(
+      `/repos/${encodeURIComponent(repoId)}/timeline?${params}`,
+    );
+    first ??= page;
+    for (const node of page.nodes) {
+      if (seenShas.has(node.sha)) continue;
+      seenShas.add(node.sha);
+      nodes.push(node);
+    }
+    for (const edge of page.edges) {
+      const key = `${edge.source} ${edge.target}`;
+      if (seenEdges.has(key)) continue;
+      seenEdges.add(key);
+      edges.push(edge);
+    }
+    for (const file of page.file_churn) {
+      const total = churn.get(file.path);
+      if (total) {
+        total.additions += file.additions;
+        total.deletions += file.deletions;
+        total.commits += file.commits;
+      } else {
+        churn.set(file.path, { ...file });
+      }
+    }
+    // Stop on the last page; also stop if a malformed page claims more
+    // but does not advance, rather than looping on it forever.
+    if (!page.has_more || page.next_offset === null || page.next_offset <= offset) {
+      break;
+    }
+    offset = page.next_offset;
+  }
+
+  return {
+    repo_id: first.repo_id,
+    repo_url: first.repo_url,
+    commit_count: first.commit_count,
+    offset: 0,
+    limit: nodes.length,
+    has_more: false,
+    next_offset: null,
+    nodes,
+    edges,
+    file_churn: Array.from(churn.values())
+      .sort((a, b) => b.additions + b.deletions - (a.additions + a.deletions))
+      .slice(0, 50),
+  };
 }
 
 /* ------------------------------------------------------------------ */
