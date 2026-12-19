@@ -51,6 +51,8 @@ class CodeChunk:
     symbol: str  # qualified name, or "file" for whole-file chunks
     kind: str  # function | method | class | interface | file
     text: str
+    start_line: int = 1  # 1-based, inclusive
+    end_line: int = 1
 
 
 @dataclass
@@ -59,6 +61,8 @@ class ChunkHit:
     symbol: str
     kind: str
     score: float
+    start_line: int = 0  # 0 when the point predates line references
+    end_line: int = 0
 
 
 def embed_text(text: str, dim: int = EMBED_DIM) -> list[float]:
@@ -99,11 +103,15 @@ def chunks_for_file(source: bytes, rel_path: str) -> list[CodeChunk]:
             symbol=sym.name,
             kind=sym.kind,
             text=f"{sym.kind} {sym.name}\n" + "\n".join(body),
+            start_line=sym.start_line,
+            end_line=sym.end_line,
         ))
     if not chunks:
         chunks.append(CodeChunk(
             path=rel_path, symbol="file", kind="file",
             text="\n".join(lines[:CHUNK_BODY_LINES * 5]),
+            start_line=1,
+            end_line=min(len(lines), CHUNK_BODY_LINES * 5),
         ))
     return chunks
 
@@ -164,6 +172,8 @@ def index_file(repo_path: str | Path, repo_id: str, rel_path: str,
                     "path": chunk.path,
                     "symbol": chunk.symbol,
                     "kind": chunk.kind,
+                    "start_line": chunk.start_line,
+                    "end_line": chunk.end_line,
                 },
             )
             for chunk in chunks
@@ -205,6 +215,8 @@ def similar_chunks(repo_id: str, text: str, top_k: int = 5,
             symbol=payload.get("symbol", ""),
             kind=payload.get("kind", ""),
             score=round(point.score, 3),
+            start_line=int(payload.get("start_line") or 0),
+            end_line=int(payload.get("end_line") or 0),
         ))
         if len(hits) >= top_k:
             break

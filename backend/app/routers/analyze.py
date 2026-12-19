@@ -1,4 +1,4 @@
-"""Analysis routes: timeline, commit intent, conflict prediction, ownership."""
+"""Analysis routes: timeline, intent, conflict, ownership, code search."""
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -382,6 +382,75 @@ class OwnershipResponse(BaseModel):
     related_paths: list[str]
 
 
+def _warm_chunk_index(snapshot, repo_id: str,
+                      extra_path: str | None = None) -> None:
+    """Keep the chunk index warm: top-churn files, bounded, idempotent.
+
+    Ownership and code search share this so both query the same index
+    scope. Indexing is upsert-only with stable point ids, so repeat
+    calls are cheap no-ops for unchanged files.
+    """
+    churn: dict[str, int] = {}
+    for commit in snapshot["commits"]:
+        for f in commit.files:
+            churn[f.path] = churn.get(f.path, 0) + f.additions + f.deletions
+    top_files = sorted(churn, key=churn.get, reverse=True)[:20]
+    if extra_path and extra_path not in top_files:
+        top_files.append(extra_path)
+    embeddings_service.index_scope(repo_dir(repo_id), repo_id, top_files)
+
+
+class SearchHit(BaseModel):
+    path: str
+    symbol: str
+    kind: str
+    start_line: int
+    end_line: int
+    score: float
+
+
+class SearchResponse(BaseModel):
+    repo_id: str
+    query: str
+    hits: list[SearchHit]
+
+
+@router.get("/{repo_id}/search", response_model=SearchResponse)
+def search_code(
+    repo_id: str,
+    q: str = Query(min_length=2, max_length=500),
+    limit: int = Query(default=10, ge=1, le=50),
+) -> SearchResponse:
+    """Semantic code search over the indexed chunks (v2 item 8).
+
+    A natural-language or code query returns ranked chunks with file
+    path and line references, from the same Qdrant index ownership
+    scoring uses. The index covers the top-churn files (warmed here,
+    bounded and idempotent), not every file in the repo.
+    """
+    snapshot = store.get_repo(repo_id)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=404, detail="unknown repo_id — ingest a repo first")
+    query = q.strip()
+    if len(query) < 2:
+        raise HTTPException(
+            status_code=422, detail="query must be at least 2 characters")
+    _warm_chunk_index(snapshot, repo_id)
+    hits = embeddings_service.similar_chunks(repo_id, query, top_k=limit)
+    return SearchResponse(
+        repo_id=repo_id,
+        query=query,
+        hits=[
+            SearchHit(
+                path=h.path, symbol=h.symbol, kind=h.kind,
+                start_line=h.start_line, end_line=h.end_line,
+                score=h.score)
+            for h in hits
+        ],
+    )
+
+
 @router.get("/{repo_id}/ownership", response_model=OwnershipResponse)
 def ownership(repo_id: str, path: str | None = None) -> OwnershipResponse:
     """Semantic code ownership: who understands this code, not git blame.
@@ -402,15 +471,7 @@ def ownership(repo_id: str, path: str | None = None) -> OwnershipResponse:
         status_code = 400 if detail.startswith("invalid path") else 404
         raise HTTPException(status_code=status_code, detail=detail) from exc
 
-    # Keep the chunk index warm: top-churn files, bounded, idempotent.
-    churn: dict[str, int] = {}
-    for commit in snapshot["commits"]:
-        for f in commit.files:
-            churn[f.path] = churn.get(f.path, 0) + f.additions + f.deletions
-    top_files = sorted(churn, key=churn.get, reverse=True)[:20]
-    if path and path not in top_files:
-        top_files.append(path)
-    embeddings_service.index_scope(repo_dir(repo_id), repo_id, top_files)
+    _warm_chunk_index(snapshot, repo_id, extra_path=path)
 
     related_paths: list[str] = []
     if path:
