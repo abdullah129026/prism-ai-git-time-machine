@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { commitMatchesFilter, usePrismStore } from "@/lib/store";
+import CodeSearch from "@/components/CodeSearch";
 import { Button } from "@/components/ui/button";
 
 type Item =
@@ -18,6 +19,7 @@ type Item =
       kind: "action";
       title: string;
       sub: string;
+      keywords?: string;
       icon: React.ReactNode;
       run: () => void;
     };
@@ -29,10 +31,12 @@ type Item =
  */
 export default function CommandPalette() {
   const [open, setOpen] = useState(false);
+  const [codeSearchOpen, setCodeSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
 
   const timeline = usePrismStore((s) => s.timeline);
+  const repoId = usePrismStore((s) => s.repoId);
   const selectCommit = usePrismStore((s) => s.selectCommit);
   const setViewMode = usePrismStore((s) => s.setViewMode);
 
@@ -63,6 +67,14 @@ export default function CommandPalette() {
     const actions: Item[] = [
       {
         kind: "action",
+        title: "Semantic code search",
+        sub: "search the current repo by meaning",
+        keywords: "find code symbol function",
+        icon: <Search size={14} className="text-ink-faint" />,
+        run: () => setCodeSearchOpen(true),
+      },
+      {
+        kind: "action",
         title: "Switch to timeline view",
         sub: "view",
         icon: <GitCommitHorizontal size={14} className="text-ink-faint" />,
@@ -85,7 +97,11 @@ export default function CommandPalette() {
     ];
     const q = query.trim().toLowerCase();
     const matchedActions = q
-      ? actions.filter((a) => a.title.toLowerCase().includes(q))
+      ? actions.filter((a) =>
+          `${a.title} ${a.sub} ${a.kind === "action" ? (a.keywords ?? "") : ""}`
+            .toLowerCase()
+            .includes(q),
+        )
       : actions;
     const commits: Item[] = [];
     if (timeline) {
@@ -102,7 +118,9 @@ export default function CommandPalette() {
         }
       }
     }
-    return [...commits, ...matchedActions];
+    return q
+      ? [...matchedActions, ...commits]
+      : [...commits, ...matchedActions];
   }, [query, timeline, selectCommit, setViewMode]);
 
   useEffect(() => {
@@ -160,6 +178,14 @@ export default function CommandPalette() {
         <Command size={14} />
         <span className="kbd">⌘K</span>
       </Button>
+
+      {codeSearchOpen && (
+        <CodeSearch
+          key={repoId ?? "no-repo"}
+          repoId={repoId}
+          onClose={() => setCodeSearchOpen(false)}
+        />
+      )}
 
       {open && (
         <div

@@ -421,6 +421,42 @@ export function predictConflict(
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Semantic code search (v2 item 8): ranked chunks with line refs,     */
+/* from the same chunk index ownership scoring uses.                   */
+/* ------------------------------------------------------------------ */
+
+export interface SearchHit {
+  path: string;
+  /** Qualified symbol name, or "file" for whole-file chunks. */
+  symbol: string;
+  /** function | method | class | interface | file */
+  kind: string;
+  start_line: number;
+  end_line: number;
+  /** Similarity score, higher is closer. */
+  score: number;
+}
+
+export interface SearchResponse {
+  repo_id: string;
+  query: string;
+  hits: SearchHit[];
+}
+
+/** Semantic search over the indexed chunks of the current repo. The
+ *  index covers the top-churn files, not every file in the repo. */
+export function searchCode(
+  repoId: string,
+  query: string,
+  limit = 10,
+): Promise<SearchResponse> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  return request<SearchResponse>(
+    `/repos/${encodeURIComponent(repoId)}/search?${params}`,
+  );
+}
+
 export interface RepoBranches {
   branches: string[];
   default_branch: string | null;
