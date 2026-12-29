@@ -1,8 +1,8 @@
 """LLM intent engine: why was this changed? what bug? what risk?
 
-Bedrock, Gemini and Groq sit behind one provider interface (v2 item 6):
+Qwen, Bedrock, Gemini and Groq sit behind one provider interface (v2 item 6):
 the primary is PRISM_INTENT_PROVIDER when set, else the first configured
-of Bedrock, Gemini, Groq. The primary gets one bounded retry, then the
+of Qwen, Bedrock, Gemini, Groq. The primary gets one bounded retry, then the
 next configured provider is tried once as fallback. Switching providers
 is a config change only. Results are cached per repo+sha (memory + disk)
 so a commit is only ever analyzed once.
@@ -123,7 +123,7 @@ def _providers() -> list[IntentProvider]:
     """Configured providers in try order: primary first, fallback next.
 
     Primary is PRISM_INTENT_PROVIDER when set (config-only switch),
-    else the first configured of Bedrock, Gemini, Groq. Remaining
+    else the first configured of Qwen, Bedrock, Gemini, Groq. Remaining
     configured providers follow in that priority order as fallbacks.
     With no key at all, Groq alone is returned so its call raises the
     clear missing-key error.
@@ -132,6 +132,8 @@ def _providers() -> list[IntentProvider]:
 
     settings = get_settings()
     catalog = [
+        ("qwen", settings.qwen_model, bool(settings.qwen_api_key),
+         _qwen_complete),
         ("bedrock", settings.bedrock_model, bool(settings.bedrock_api_key),
          _bedrock_complete),
         ("gemini", settings.gemini_model, bool(settings.gemini_api_key),
@@ -162,12 +164,12 @@ def _provider() -> tuple[str, str]:
 
 
 def is_configured() -> bool:
-    """True when a Bedrock, Gemini or Groq API key is present."""
+    """True when any intent provider API key is present."""
     from app.config import get_settings
 
     settings = get_settings()
-    return bool(settings.bedrock_api_key or settings.groq_api_key
-                or settings.gemini_api_key)
+    return bool(settings.qwen_api_key or settings.bedrock_api_key
+                or settings.groq_api_key or settings.gemini_api_key)
 
 
 def _truncate_diff(diff: str) -> str:
@@ -245,36 +247,60 @@ def _groq_complete(messages: list[dict]) -> str:
     return response.choices[0].message.content or ""
 
 
-def _bedrock_complete(messages: list[dict]) -> str:
-    """One Bedrock (mantle) chat completion; returns the raw content string.
+def _openai_compatible_complete(base_url: str, api_key: str, model: str,
+                                messages: list[dict],
+                                extra: dict | None = None) -> str:
+    """One OpenAI-compatible chat completion via plain httpx.
 
-    Plain httpx on purpose: the Groq SDK appends its own /openai/v1 path
-    segment to any base_url it is given, so a call aimed at mantle's
-    /v1/chat/completions actually landed on /v1/openai/v1/chat/completions
-    and mantle answered 404. Mantle speaks plain OpenAI-compatible HTTP.
+    Plain httpx on purpose: the Groq SDK appends its own /openai/v1
+    path segment to any base_url it is given, which broke Bedrock
+    mantle (404). These endpoints speak plain OpenAI-compatible HTTP.
     """
     import httpx
 
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": 600,
+        "response_format": {"type": "json_object"},
+    }
+    if extra:
+        payload.update(extra)
+    response = httpx.post(
+        f"{base_url.rstrip('/')}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json=payload,
+        timeout=PROVIDER_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    return response.json()["choices"][0]["message"]["content"] or ""
+
+
+def _qwen_complete(messages: list[dict]) -> str:
+    """One QwenCloud (DashScope) completion; thinking off, JSON out."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    if not settings.qwen_api_key:
+        raise IntentUnavailableError(
+            "Qwen API key not configured — set PRISM_QWEN_API_KEY")
+    return _openai_compatible_complete(
+        settings.qwen_base_url, settings.qwen_api_key,
+        settings.qwen_model, messages, extra={"enable_thinking": False})
+
+
+def _bedrock_complete(messages: list[dict]) -> str:
+    """One Bedrock (mantle) chat completion; returns raw content."""
     from app.config import get_settings
 
     settings = get_settings()
     if not settings.bedrock_api_key:
         raise IntentUnavailableError(
             "Bedrock API key not configured — set PRISM_BEDROCK_API_KEY")
-    response = httpx.post(
-        f"{settings.bedrock_base_url.rstrip('/')}/chat/completions",
-        headers={"Authorization": f"Bearer {settings.bedrock_api_key}"},
-        json={
-            "model": settings.bedrock_model,
-            "messages": messages,
-            "temperature": 0.2,
-            "max_tokens": 600,
-            "response_format": {"type": "json_object"},
-        },
-        timeout=PROVIDER_TIMEOUT_SECONDS,
-    )
-    response.raise_for_status()
-    return response.json()["choices"][0]["message"]["content"] or ""
+    return _openai_compatible_complete(
+        settings.bedrock_base_url, settings.bedrock_api_key,
+        settings.bedrock_model, messages)
 
 
 def _gemini_complete(messages: list[dict]) -> str:

@@ -40,10 +40,16 @@ class Settings(BaseSettings):
     )
 
     # Downstream services.
-    # Primary intent provider: "bedrock", "gemini" or "groq". Empty
-    # picks the first configured in that order; the next configured
-    # provider is the fallback when the primary errors.
+    # Primary intent provider: "qwen", "bedrock", "gemini" or "groq".
+    # Empty picks the first configured in that order; the next
+    # configured provider is the fallback when the primary errors.
     intent_provider: str = ""
+    # QwenCloud (DashScope, OpenAI-compatible). Free quota, rarely
+    # used elsewhere, so it is the cheap primary for now.
+    qwen_api_key: str = ""
+    qwen_model: str = "qwen-flash"
+    qwen_base_url: str = (
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
     groq_api_key: str = ""
     # Gemini (alternative LLM provider for the intent engine).
     gemini_api_key: str = ""

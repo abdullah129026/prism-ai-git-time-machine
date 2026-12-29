@@ -77,7 +77,7 @@ def test_generate_intent_rejects_non_json():
 
 
 def test_generate_intent_without_api_key_raises():
-    settings = SimpleNamespace(groq_api_key="", gemini_api_key="",
+    settings = SimpleNamespace(qwen_api_key="", qwen_model="qwen-flash", qwen_base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1", groq_api_key="", gemini_api_key="",
                                gemini_model="gemini-2.0-flash",
                                bedrock_api_key="",
                                bedrock_model="qwen.qwen3-32b",
@@ -86,11 +86,13 @@ def test_generate_intent_without_api_key_raises():
         generate_intent("abc123", "msg", "diff")
 
 
-def _settings_with(groq="", gemini="", gemini_model="gemini-2.0-flash",
+def _settings_with(qwen="", qwen_model="qwen-flash", groq="", gemini="", gemini_model="gemini-2.0-flash",
                    bedrock="", bedrock_model="qwen.qwen3-32b",
                    bedrock_base_url="https://bedrock-mantle.us-east-1.api.aws/v1",
                    intent_provider=""):
-    return SimpleNamespace(groq_api_key=groq, gemini_api_key=gemini,
+    return SimpleNamespace(qwen_api_key=qwen, qwen_model=qwen_model,
+                           qwen_base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                           groq_api_key=groq, gemini_api_key=gemini,
                            gemini_model=gemini_model,
                            bedrock_api_key=bedrock,
                            bedrock_model=bedrock_model,
@@ -153,6 +155,24 @@ def test_bedrock_wins_over_gemini_and_groq():
     assert bedrock_comp.called
     assert not gemini_comp.called
     assert result.model == "qwen.qwen3-32b"
+
+
+def test_qwen_provider_used_and_wins_over_bedrock():
+    settings = _settings_with(qwen="qkey", bedrock="bkey", groq="gkey")
+    with patch("app.config.get_settings", return_value=settings), patch.object(intent_module, "_qwen_complete",
+                      return_value=json.dumps(INTENT_PAYLOAD)) as qwen_comp, patch.object(intent_module, "_bedrock_complete",
+                      return_value=json.dumps(INTENT_PAYLOAD)) as bedrock_comp:
+        result = generate_intent("abc123", "msg", "diff")
+    assert qwen_comp.called
+    assert not bedrock_comp.called
+    assert result.provider == "qwen"
+    assert result.model == "qwen-flash"
+
+
+def test_qwen_without_key_raises():
+    settings = _settings_with()
+    with patch("app.config.get_settings", return_value=settings), pytest.raises(IntentUnavailableError, match="PRISM_QWEN_API_KEY"):
+        intent_module._qwen_complete([])
 
 
 def _fake_bedrock_response(payload: dict):

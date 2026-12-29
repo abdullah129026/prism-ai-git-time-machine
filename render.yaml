@@ -11,6 +11,10 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
+      - key: PRISM_QWEN_API_KEY
+        sync: false # secret — set in the Render dashboard, never in the repo
+      - key: PRISM_INTENT_PROVIDER
+        value: qwen
       - key: PRISM_GROQ_API_KEY
         sync: false # secret — set in the Render dashboard, never in the repo
       - key: PRISM_GEMINI_API_KEY

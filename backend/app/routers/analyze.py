@@ -205,8 +205,9 @@ def analyze_intent(repo_id: str, body: AnalyzeIntentRequest,
     if not intent_service.is_configured():
         raise HTTPException(
             status_code=503,
-            detail="intent engine unavailable — set PRISM_GROQ_API_KEY "
-                   "or PRISM_GEMINI_API_KEY")
+            detail="intent engine unavailable — set PRISM_QWEN_API_KEY, "
+                   "PRISM_BEDROCK_API_KEY, PRISM_GEMINI_API_KEY or "
+                   "PRISM_GROQ_API_KEY")
     background.add_task(_warm_intent_cache, repo_id, body.limit)
     return {"started": True, "repo_id": repo_id, "limit": body.limit}
 
