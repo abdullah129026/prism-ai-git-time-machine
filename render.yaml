@@ -24,7 +24,7 @@ services:
       - key: PRISM_GEMINI_MODEL
         value: gemini-2.0-flash
       - key: PRISM_CORS_ORIGINS
-        value: http://localhost:3000 # replace with the Vercel frontend URL after it deploys
+        value: https://prism.fluxyai.codes,http://localhost:3000
       - key: PRISM_DEMO_REPO
         # 332 commits on master, 4 branches (master, pye2, pye_min,
         # shift_mark): the branch graph actually has branches to show.
