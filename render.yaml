@@ -22,4 +22,6 @@ services:
       - key: PRISM_CORS_ORIGINS
         value: http://localhost:3000 # replace with the Vercel frontend URL after it deploys
       - key: PRISM_DEMO_REPO
-        value: https://github.com/abdullah129026/prism-ai-git-time-machine
+        # 332 commits on master, 4 branches (master, pye2, pye_min,
+        # shift_mark): the branch graph actually has branches to show.
+        value: https://github.com/robert-hh/Micropython-Editor
